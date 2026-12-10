@@ -19,7 +19,7 @@ dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
 
 import { getConfig, DATA_DIR } from '../src/lib/config.js';
 import { chooseReplyTarget } from '../src/lib/reply-target.js';
-import { convertAtMentionsForCard } from '../src/lib/at-mention.js';
+import { buildPostTextParagraph, convertAtMentionsForCard } from '../src/lib/at-mention.js';
 import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
 import { readOutbound, withOpenAttachments } from '../src/lib/outbound-attachments.js';
 import { buildMarkdownCard, sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
@@ -411,9 +411,9 @@ async function sendAttachments(files) {
   for (const [index, chunk] of chunks.entries()) {
     if (images.length && index === chunks.length - 1) {
       const body = useCard
-        ? { tag: 'md', text: convertAtMentionsForCard(chunk) }
-        : { tag: 'text', text: chunk };
-      const content = [[body], ...images.map(image => [image])];
+        ? [{ tag: 'md', text: chunk }]
+        : buildPostTextParagraph(chunk);
+      const content = [body, ...images.map(image => [image])];
       await sendAttachmentMessage({ zh_cn: { content } }, 'post', sent++ === 0);
     } else if (useCard) {
       const isFirstChunk = sent++ === 0;

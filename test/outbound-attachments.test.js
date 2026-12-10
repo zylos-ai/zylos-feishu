@@ -96,6 +96,40 @@ test('stdin sends caption and image in one native post and records the original 
   assert.match(result.calls[2].text, /Caption\n\[sent attachment: original\.png\]/);
 });
 
+test('plain caption with an image uses native post mention nodes', t => {
+  const { send, attach } = fixture(t);
+  const result = send({
+    content: 'Hi <at user_id="ou_fixture">User</at>, tell <at user_id="all"></at>. <at user_id="">Literal</at>',
+    attachments: [attach('image', 'original.png')],
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.calls.map(call => call.kind), ['imageUpload', 'send', 'history']);
+  assert.equal(result.calls[1].msg_type, 'post');
+  assert.deepEqual(result.calls[1].content.zh_cn.content, [
+    [
+      { tag: 'text', text: 'Hi ' },
+      { tag: 'at', user_id: 'ou_fixture' },
+      { tag: 'text', text: ', tell ' },
+      { tag: 'at', user_id: 'all' },
+      { tag: 'text', text: '. <at user_id="">Literal</at>' },
+    ],
+    [{ tag: 'img', image_key: 'image-key' }],
+  ]);
+});
+
+test('markdown caption with an image retains the post mention syntax', t => {
+  const { send, attach } = fixture(t);
+  const content = '**Hi** <at user_id="ou_fixture">User</at> and <at user_id="all"></at>';
+  const result = send({ content, attachments: [attach('image', 'original.png')] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.calls.map(call => call.kind), ['imageUpload', 'send', 'history']);
+  assert.equal(result.calls[1].msg_type, 'post');
+  assert.deepEqual(result.calls[1].content.zh_cn.content, [
+    [{ tag: 'md', text: content }],
+    [{ tag: 'img', image_key: 'image-key' }],
+  ]);
+});
+
 test('empty caption sends files in order and uses packet names to infer upload type', t => {
   const { send, attach } = fixture(t);
   const result = send({ content: '', attachments: [attach('file', 'one.pdf'), attach('file', 'two.xlsx')] });
