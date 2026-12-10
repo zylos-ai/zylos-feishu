@@ -65,7 +65,7 @@ function parseEndpoint(endpoint) {
 const parsedEndpoint = parseEndpoint(rawEndpoint);
 const endpointId = parsedEndpoint.chatId;
 
-if (message.trim() === '[SKIP]') {
+if (!attachments.length && message.trim() === '[SKIP]') {
   markTypingDone(parsedEndpoint.msg);
   process.exit(0);
 }
@@ -375,7 +375,7 @@ async function sendMedia(type, filePath) {
 }
 
 async function sendAttachmentMessage(content, type, isFirstChunk) {
-  const { chatId, root, thread, type: chatType } = parsedEndpoint;
+  const { chatId, root } = parsedEndpoint;
   const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
   let result;
   if (replyTarget) {
@@ -385,10 +385,6 @@ async function sendAttachmentMessage(content, type, isFirstChunk) {
       result = await replyToMessage(root, content, type, threadOpts());
       if (result.success) return;
     }
-  }
-  // A failed parent and root must not surface the attachment in the main chat.
-  if (thread || (chatType === 'group' && root)) {
-    throw new Error(result?.message || 'Missing Feishu topic reply target');
   }
   result = await sendMessage(chatId, content, 'chat_id', type);
   if (!result.success) throw new Error(result.message);

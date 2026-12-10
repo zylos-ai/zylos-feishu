@@ -15,7 +15,8 @@ const client = dataModule(common + `
   const send = async (kind, { path, data }) => {
     const target = path?.message_id ?? data.receive_id;
     emit(kind, { target, ...data, content: JSON.parse(data.content) });
-    if (target === process.env.REJECT_TARGET || data.msg_type === process.env.REJECT_TYPE) {
+    if (target === process.env.REJECT_TARGET || data.msg_type === process.env.REJECT_TYPE ||
+        (kind === 'reply' && process.env.REJECT_REPLIES === '1')) {
       return { code: 42, msg: 'rejected' };
     }
     return { code: 0, data: { message_id: 'out' } };
@@ -127,12 +128,39 @@ test('topic sends keep parent/root routing and attach images to the last chunk',
   assert.equal(replies[3].content.zh_cn.content[0][0].text, 'x');
   assert.ok(!result.calls.some(call => call.kind === 'send'));
 
+  for (const type of ['p2p', 'group']) {
+    const result = send({
+      endpoint_id: `oc_chat|type:${type}|thread:omt_fixture|root:om_root|parent:om_parent`,
+      content: '', attachments: [attach('file', 'file.pdf')],
+    }, { env: { REJECT_REPLIES: '1' } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls.map(call => call.kind), ['fileUpload', 'reply', 'reply', 'send', 'history']);
+    assert.deepEqual(result.calls.slice(1, 4).map(call => [call.target, call.msg_type]), [
+      ['om_parent', 'file'], ['om_root', 'file'], ['oc_chat', 'file'],
+    ]);
+    assert.equal(result.calls[3].reply_in_thread, undefined);
+  }
+
   const refused = send({
     endpoint_id: 'oc_chat|type:group|thread:omt_fixture|root:om_root|parent:om_parent',
     content: '', attachments: [attach('file', 'file.pdf')],
   }, { env: { REJECT_TYPE: 'file' } });
   assert.equal(refused.status, 1);
-  assert.deepEqual(refused.calls.map(call => call.kind), ['fileUpload', 'reply', 'reply']);
+  assert.deepEqual(refused.calls.map(call => call.kind), ['fileUpload', 'reply', 'reply', 'send']);
+});
+
+test('accepts exactly ten attachments and ignores optional stdin packet fields', t => {
+  const { send, attach } = fixture(t);
+  const names = Array.from({ length: 10 }, (_, index) => `file-${index}.pdf`);
+  const result = send({
+    content: '',
+    attachments: names.map(name => attach('file', name)),
+    extra: { future: true },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.calls.filter(call => call.kind === 'fileUpload').map(call => call.name), names);
+  assert.deepEqual(result.calls.filter(call => call.kind === 'send').map(call => call.content.file_key),
+    names.map(name => `key-${name}`));
 });
 
 test('argv and plain stdin preserve legacy text and media routes, skip and disable', t => {
@@ -148,6 +176,10 @@ test('argv and plain stdin preserve legacy text and media routes, skip and disab
   assert.equal(skip.status, 0);
   assert.deepEqual(skip.calls, []);
   assert.ok(fs.existsSync(path.join(dataDir, 'typing/om_trigger.done')));
+  const skipWithFile = send({ content: '[SKIP]', attachments: [attach('file', 'file.pdf')] });
+  assert.equal(skipWithFile.status, 0, skipWithFile.stderr);
+  assert.deepEqual(skipWithFile.calls.map(call => call.kind), ['fileUpload', 'send', 'send', 'history']);
+  assert.deepEqual(skipWithFile.calls[1].content, { text: '[SKIP]' });
   const disabled = fixture(t, false).send({ attachments: [attach('file', 'file.pdf')] });
   assert.equal(disabled.status, 1);
   assert.match(disabled.stderr, /disabled/);

@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const limits = { image: 10 * 1024 ** 2, file: 30 * 1024 ** 2 };
-const packetFields = ['version', 'c4_id', 'channel', 'endpoint_id', 'session_group', 'content'];
 
 export function readOutbound(args, readStdin) {
   if (args.length >= 2) return { endpoint: args[0], text: args.slice(1).join(' '), attachments: [] };
@@ -12,8 +11,7 @@ export function readOutbound(args, readStdin) {
   if (!packet || packet.version !== 1 || packet.channel !== 'feishu' ||
       typeof packet.endpoint_id !== 'string' || !packet.endpoint_id.split('|')[0] ||
       typeof packet.session_group !== 'string' || !packet.session_group ||
-      typeof packet.content !== 'string' || !validId(packet.c4_id) ||
-      Object.keys(packet).some(key => !packetFields.includes(key) && key !== 'attachments')) {
+      typeof packet.content !== 'string' || !validId(packet.c4_id)) {
     throw new Error('Invalid Feishu delivery packet');
   }
   const { attachments = [] } = packet;
