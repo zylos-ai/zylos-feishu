@@ -2,18 +2,7 @@
 /**
  * Shared helpers for post-install and post-upgrade hooks.
  *
- * Four exported functions:
- *   0. requireMinCoreVersion()          - guard: zylos-core > MIN_CORE_VERSION
- *   1. installLarkCliBinary()           - probe + version check + install/upgrade
- *   2. installLarkCliSkills(skillDir)   - probe + version check + install/upgrade
- *   3. syncCredentialsToLarkCli(opts)   - read the Zylos .env, delegate to
- *                                          `lark-cli config init --app-secret-stdin`
- *
- * The target lark-cli version is read from package.json `larkCli.version`,
- * falling back to a hardcoded minimum for backward compatibility with
- * package.json files that predate the `larkCli` field.
- *
- * Each function throws on failure; the caller decides whether to abort.
+ * Verify Core compatibility, the component-owned CLI, and synchronize credentials.
  */
 
 import fs from 'fs';
@@ -28,42 +17,10 @@ const MIN_CORE_VERSION = '0.5.0';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const LARK_CLI_NPM_PACKAGE = '@larksuite/cli';
-const FALLBACK_VERSION = '1.0.41';
-const XC_SKILLS_SOURCE = 'https://github.com/larksuite/cli';
-const EXPECTED_SUB_SKILLS = Object.freeze([
-  'lark-apps',
-  'lark-approval',
-  'lark-attendance',
-  'lark-base',
-  'lark-calendar',
-  'lark-contact',
-  'lark-doc',
-  'lark-drive',
-  'lark-event',
-  'lark-im',
-  'lark-mail',
-  'lark-markdown',
-  'lark-minutes',
-  'lark-note',
-  'lark-okr',
-  'lark-openapi-explorer',
-  'lark-shared',
-  'lark-sheets',
-  'lark-skill-maker',
-  'lark-slides',
-  'lark-task',
-  'lark-vc',
-  'lark-vc-agent',
-  'lark-whiteboard',
-  'lark-wiki',
-  'lark-workflow-meeting-summary',
-  'lark-workflow-standup-report',
-]);
+const LARK_CLI_ENTRY = path.resolve(__dirname, '..', 'node_modules/@larksuite/cli/scripts/run.js');
 const LARK_BRAND = 'feishu';
 const DEFAULT_LARK_LANG = 'zh';
 const LOG_PREFIX = '[zylos-feishu]';
-const SKILLS_VERSION_FILE = '.lark-cli-version';
 
 function semverCompare(a, b) {
   const pa = a.split('.').map(Number);
@@ -86,8 +43,17 @@ export function requireMinCoreVersion() {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-  } catch {
-    // not installed or not on PATH
+  } catch (err) {
+    if (err.status === 127) {
+      try {
+        execSync('command -v zylos', { stdio: 'ignore' });
+      } catch (lookupError) {
+        if (lookupError.status === 127 || lookupError.status === 1) {
+          console.log(`${LOG_PREFIX} zylos command unavailable; skipping Core version check.`);
+          return;
+        }
+      }
+    }
   }
   if (!coreVersion) {
     console.error(
@@ -98,7 +64,7 @@ export function requireMinCoreVersion() {
     );
     process.exit(1);
   }
-  if (semverCompare(coreVersion, MIN_CORE_VERSION) <= 0) {
+  if (!/^\d+\.\d+\.\d+/.test(coreVersion) || semverCompare(coreVersion, MIN_CORE_VERSION) <= 0) {
     console.error(
       `${LOG_PREFIX} requires zylos-core > ${MIN_CORE_VERSION}, found ${coreVersion}.`
     );
@@ -107,131 +73,17 @@ export function requireMinCoreVersion() {
   }
 }
 
-function getTargetVersion() {
+/** Verify that the dependency installed with this component can run. */
+export function installLarkCliBinary(execFile = execFileSync) {
   try {
-    const pkg = JSON.parse(
-      fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf-8')
-    );
-    return pkg.larkCli?.version || FALLBACK_VERSION;
-  } catch {
-    return FALLBACK_VERSION;
-  }
-}
-
-function commandExists(cmd) {
-  try {
-    execSync(`command -v ${cmd}`, { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function getInstalledVersion() {
-  try {
-    const out = execSync('lark-cli --version', {
-      encoding: 'utf-8',
+    const version = execFile(process.execPath, [LARK_CLI_ENTRY, '--version'], {
+      encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    const match = out.match(/(\d+\.\d+\.\d+)/);
-    return match ? match[1] : null;
-  } catch {
-    return null;
+    console.log(`${LOG_PREFIX} component lark-cli: ${version}`);
+  } catch (err) {
+    throw new Error(`Cannot run component lark-cli at ${LARK_CLI_ENTRY}: ${err.message}`, { cause: err });
   }
-}
-
-/**
- * Ensure the `lark-cli` binary is on PATH at the target version.
- */
-export function installLarkCliBinary() {
-  const target = getTargetVersion();
-  const installed = getInstalledVersion();
-
-  if (installed) {
-    if (semverCompare(installed, target) >= 0) {
-      console.log(`${LOG_PREFIX} lark-cli ${installed} >= target ${target}, skipping`);
-      return;
-    }
-    console.log(`${LOG_PREFIX} lark-cli ${installed} < target ${target}, upgrading`);
-  } else {
-    console.log(`${LOG_PREFIX} lark-cli not found, installing ${target}`);
-  }
-
-  execSync(`npm install -g ${LARK_CLI_NPM_PACKAGE}@${target}`, { stdio: 'inherit' });
-
-  if (!commandExists('lark-cli')) {
-    throw new Error(
-      `lark-cli not found in PATH after npm install -g ${LARK_CLI_NPM_PACKAGE}@${target}`
-    );
-  }
-
-  const newVersion = getInstalledVersion();
-  console.log(`${LOG_PREFIX} lark-cli now at ${newVersion}`);
-}
-
-/**
- * Install or upgrade lark-cli's bundled Agent Skills into `<skillDir>/references/`.
- *
- * Triggers a (re-)install when:
- *   - Any sub-skill directory is missing (partial install / manual deletion)
- *   - The version marker file is absent (legacy install) or below target
- */
-export function installLarkCliSkills(skillDir) {
-  if (!skillDir) {
-    throw new Error('installLarkCliSkills: skillDir is required');
-  }
-  const target = getTargetVersion();
-  const bundlesDir = path.join(skillDir, 'references');
-  fs.mkdirSync(bundlesDir, { recursive: true });
-
-  const versionFile = path.join(bundlesDir, SKILLS_VERSION_FILE);
-
-  const findMissing = () =>
-    EXPECTED_SUB_SKILLS.filter(
-      (name) => !fs.existsSync(path.join(bundlesDir, name, 'SKILL.md'))
-    );
-
-  let installedSkillsVersion = null;
-  try {
-    installedSkillsVersion = fs.readFileSync(versionFile, 'utf-8').trim();
-  } catch { /* missing = needs install */ }
-
-  const missing = findMissing();
-  const needsVersionUpgrade =
-    !installedSkillsVersion || semverCompare(installedSkillsVersion, target) < 0;
-
-  if (missing.length === 0 && !needsVersionUpgrade) {
-    console.log(
-      `${LOG_PREFIX} all ${EXPECTED_SUB_SKILLS.length} sub-skills present at ${installedSkillsVersion}, skipping`
-    );
-    return;
-  }
-
-  if (needsVersionUpgrade) {
-    console.log(
-      `${LOG_PREFIX} sub-skills version ${installedSkillsVersion || '(none)'} → ${target}, upgrading`
-    );
-  }
-  if (missing.length > 0) {
-    console.log(
-      `${LOG_PREFIX} ${missing.length}/${EXPECTED_SUB_SKILLS.length} sub-skill(s) missing, repairing`
-    );
-  }
-
-  execSync(
-    `npx xc-skills@latest add ${XC_SKILLS_SOURCE}#v${target} --out "${bundlesDir}" -y`,
-    { stdio: 'inherit' }
-  );
-
-  const stillMissing = findMissing();
-  if (stillMissing.length > 0) {
-    throw new Error(
-      `installLarkCliSkills: still missing after install: ${stillMissing.join(', ')}`
-    );
-  }
-
-  fs.writeFileSync(versionFile, target + '\n');
-  console.log(`${LOG_PREFIX} sub-skills updated to ${target}`);
 }
 
 /**
@@ -277,7 +129,8 @@ export function syncCredentialsToLarkCli(opts = {}) {
     return { skipped: true, reason: 'credentials_missing' };
   }
 
-  execFileSync('lark-cli', [
+  execFileSync(process.execPath, [
+    LARK_CLI_ENTRY,
     'config', 'init',
     '--app-id', appId,
     '--app-secret-stdin',

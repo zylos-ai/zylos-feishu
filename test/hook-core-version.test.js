@@ -1,0 +1,94 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+function runHook(t, hook, command, useZylosDir, credentials = false) {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-hook-version-'));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const bin = path.join(fixture, 'bin');
+  const home = path.join(fixture, 'home');
+  const zylos = path.join(fixture, 'zylos');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(home);
+  fs.mkdirSync(zylos);
+  if (command !== undefined) {
+    fs.writeFileSync(path.join(bin, 'zylos'), '#!/bin/sh\n' + command + '\n', { mode: 0o700 });
+  }
+
+  // Use the real hook and shell version probe, with a local CLI fixture.
+  fs.cpSync(path.join(root, 'hooks'), path.join(fixture, 'hooks'), { recursive: true });
+  fs.mkdirSync(path.join(fixture, 'src/lib'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'src/lib/config.js'), path.join(fixture, 'src/lib/config.js'));
+  fs.writeFileSync(path.join(fixture, 'package.json'), '{"type":"module"}');
+  const cliDir = path.join(fixture, 'node_modules/@larksuite/cli/scripts');
+  fs.mkdirSync(cliDir, { recursive: true });
+  fs.writeFileSync(path.join(cliDir, 'package.json'), '{"type":"commonjs"}');
+  fs.symlinkSync(path.join(root, 'node_modules/dotenv'), path.join(fixture, 'node_modules/dotenv'));
+  fs.writeFileSync(path.join(cliDir, 'run.js'), `
+    if (process.argv[2] === '--version') {
+      console.log('lark-cli version 1.0.81');
+    } else {
+      const { readFileSync } = require('node:fs');
+      const assert = require('node:assert/strict');
+      assert.deepEqual(process.argv.slice(2), ['config', 'init', '--app-id', 'fixture-app', '--app-secret-stdin', '--brand', 'feishu', '--name', 'feishu', '--lang', 'zh']);
+      assert.equal(readFileSync(0, 'utf8'), 'fixture-secret\\n');
+      console.log('credential fixture verified');
+    }
+  `);
+  if (credentials) {
+    const root = useZylosDir ? zylos : path.join(home, 'zylos');
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, '.env'), 'FEISHU_APP_ID=fixture-app\nFEISHU_APP_SECRET=fixture-secret\n');
+  }
+  return spawnSync(process.execPath, [path.join(fixture, 'hooks', hook)], {
+    env: { HOME: home, ...(useZylosDir ? { ZYLOS_DIR: zylos } : {}), PATH: bin },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+}
+
+for (const hook of ['post-install.js', 'post-upgrade.js']) {
+  for (const useZylosDir of [true, false]) {
+    const label = hook + (useZylosDir ? ' with ZYLOS_DIR' : ' without ZYLOS_DIR');
+    test(label + ' skips the Core gate if zylos is unavailable', t => {
+      const result = runHook(t, hook, undefined, useZylosDir);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /skipping Core version check/);
+      assert.match(result.stdout, /Complete!/);
+    });
+    test(label + ' accepts compatible installed Core', t => {
+      const result = runHook(t, hook, 'echo 1.1.5', useZylosDir);
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /skipping Core version check/);
+    });
+    for (const [name, command] of [
+      ['minimum version', 'echo 0.5.0'],
+      ['older version', 'echo 0.4.9'],
+      ['empty version', 'exit 0'],
+      ['unparsable version', 'echo invalid'],
+      ['failed version command', 'exit 1'],
+      ['existing command returning 127', 'exit 127'],
+    ]) {
+      test(label + ' rejects ' + name, t => {
+        const result = runHook(t, hook, command, useZylosDir);
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /requires zylos-core/);
+        assert.doesNotMatch(result.stdout, /skipping Core version check/);
+      });
+    }
+  }
+}
+
+for (const useZylosDir of [true, false]) {
+  test('credential sync uses the packaged CLI with ' + (useZylosDir ? 'ZYLOS_DIR' : 'HOME fallback'), t => {
+    const result = runHook(t, 'post-upgrade.js', undefined, useZylosDir, true);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /credential fixture verified/);
+  });
+}
