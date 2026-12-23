@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-function runHook(t, hook, command, useZylosDir, credentials = false) {
+function runHook(t, hook, command, useZylosDir, { credentials = false, cliExit = 0, lang } = {}) {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-hook-version-'));
   t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
   const bin = path.join(fixture, 'bin');
@@ -32,11 +32,12 @@ function runHook(t, hook, command, useZylosDir, credentials = false) {
   fs.symlinkSync(path.join(root, 'node_modules/dotenv'), path.join(fixture, 'node_modules/dotenv'));
   fs.writeFileSync(path.join(cliDir, 'run.js'), `
     if (process.argv[2] === '--version') {
+      if (${cliExit}) process.exit(${cliExit});
       console.log('lark-cli version 1.0.81');
     } else {
       const { readFileSync } = require('node:fs');
       const assert = require('node:assert/strict');
-      assert.deepEqual(process.argv.slice(2), ['config', 'init', '--app-id', 'fixture-app', '--app-secret-stdin', '--brand', 'feishu', '--name', 'feishu', '--lang', 'zh']);
+      assert.deepEqual(process.argv.slice(2), ['config', 'init', '--app-id', 'fixture-app', '--app-secret-stdin', '--brand', 'feishu', '--name', 'feishu', '--lang', ${JSON.stringify(lang ?? 'zh')}]);
       assert.equal(readFileSync(0, 'utf8'), 'fixture-secret\\n');
       console.log('credential fixture verified');
     }
@@ -47,13 +48,31 @@ function runHook(t, hook, command, useZylosDir, credentials = false) {
     fs.writeFileSync(path.join(root, '.env'), 'FEISHU_APP_ID=fixture-app\nFEISHU_APP_SECRET=fixture-secret\n');
   }
   return spawnSync(process.execPath, [path.join(fixture, 'hooks', hook)], {
-    env: { HOME: home, ...(useZylosDir ? { ZYLOS_DIR: zylos } : {}), PATH: bin },
+    env: { HOME: home, ...(useZylosDir ? { ZYLOS_DIR: zylos } : {}), PATH: bin, ...(lang ? { FEISHU_LANG: lang } : {}) },
     encoding: 'utf8',
     timeout: 5000,
   });
 }
 
 for (const hook of ['post-install.js', 'post-upgrade.js']) {
+  test(hook + ' rejects nonstandard Core version output', t => {
+    const result = runHook(t, hook, 'echo v9.9.9', true);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /requires zylos-core/);
+  });
+  test(hook + ' rejects a failed version command that disappears before lookup', t => {
+    // The version call fails with 1, and a subsequent command -v cannot find it.
+    const result = runHook(t, hook, '/bin/mv "$0" "$0.unavailable" && exit 1', true);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /requires zylos-core/);
+    assert.doesNotMatch(result.stdout, /skipping Core version check/);
+  });
+  test(hook + ' aborts when the packaged CLI cannot run', t => {
+    const result = runHook(t, hook, 'echo 1.1.5', true, { cliExit: 1 });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Cannot run component lark-cli/);
+  });
+
   for (const useZylosDir of [true, false]) {
     const label = hook + (useZylosDir ? ' with ZYLOS_DIR' : ' without ZYLOS_DIR');
     test(label + ' skips the Core gate if zylos is unavailable', t => {
@@ -87,7 +106,7 @@ for (const hook of ['post-install.js', 'post-upgrade.js']) {
 
 for (const useZylosDir of [true, false]) {
   test('credential sync uses the packaged CLI with ' + (useZylosDir ? 'ZYLOS_DIR' : 'HOME fallback'), t => {
-    const result = runHook(t, 'post-upgrade.js', undefined, useZylosDir, true);
+    const result = runHook(t, 'post-upgrade.js', undefined, useZylosDir, { credentials: true, lang: useZylosDir ? 'en' : undefined });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /credential fixture verified/);
   });

@@ -53,6 +53,7 @@ sandbox:
   env:
     - FEISHU_APP_ID
     - FEISHU_APP_SECRET
+    - FEISHU_LANG
   domains:
     - open.feishu.cn
     - "*.feishu.cn"
@@ -175,7 +176,7 @@ Before running `lark-cli <module> <subcmd>`:
 2. If the module instructions reference additional documents under `references/`, read each relevant document with `lark-cli skills read <module> references/<file>`.
 3. Run the command with `--profile feishu`: `lark-cli --profile feishu <module> <subcmd> ...`. In Sandbox mode, prefix every CLI invocation above with `zylos component exec feishu --`.
 
-The `--profile feishu` flag selects this component's credentials. Always include it — without it, lark-cli uses whichever profile is active, which may belong to zylos-lark if both are installed. The `runLarkCli()` bridge in `src/lib/lark-cli-bridge.js` injects this flag automatically.
+The `--profile feishu` flag selects this component's credentials. Always include it — without it, lark-cli uses whichever profile is active, which may belong to zylos-lark if both are installed.
 
 Skipping step 1 risks calling wrong subcommand names or missing required flags — `lark-cli` is feature-rich and each module covers dozens of subcommands.
 
