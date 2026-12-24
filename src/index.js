@@ -20,7 +20,7 @@ import { downloadImage, downloadFile, sendMessage, replyToMessage, extractPermis
 import { getUserInfo } from './lib/contact.js';
 import { listChatMembers } from './lib/chat.js';
 import { sendThreadAware } from './lib/reply-send.js';
-import { applyAttachmentCap, extractPostAttachments, processPostAttachments } from './lib/post-attachments.js';
+import { applyAttachmentCap, getMixedPostAttachments, processPostAttachments } from './lib/post-attachments.js';
 import { extractInteractiveText } from './lib/card-text.js';
 import { renderMergeForward, itemsFromResponse } from './lib/merge-forward.js';
 import { sendToC4 as sendToC4Core, createRejectReply } from './lib/c4.js';
@@ -1047,11 +1047,6 @@ function extractPostText(paragraphs, messageId) {
   return { text: lines.join('\n'), imageKeys };
 }
 
-function getMixedPostAttachments(content) {
-  const attachments = extractPostAttachments(content);
-  return attachments.some(item => item.type !== 'image') ? attachments : null;
-}
-
 function extractPostBodyText(content, messageId, attachments) {
   if (!attachments) return extractPostText(content.content || [], messageId).text;
 
@@ -1067,10 +1062,10 @@ function appendPostMetadata(text, attachments, messageId) {
   const { kept, omitted } = applyAttachmentCap(attachments);
   const lines = kept.map(item => {
     if (item.type === 'image') return `[image, image_key: ${item.key}, msg_id: ${messageId}]`;
-    if (item.type === 'folder') return `[folder: ${item.name}（文件夹无法下载，请单独发送其中的文件）]`;
+    if (item.type === 'folder') return `[folder: ${item.name} (folders cannot be downloaded. Ask the sender to send the files inside separately)]`;
     return `[file: ${item.name}, file_key: ${item.key}, msg_id: ${messageId}]`;
   });
-  if (omitted > 0) lines.push(`另有 ${omitted} 个附件未处理`);
+  if (omitted > 0) lines.push(`[${omitted} more attachments not processed]`);
   return [text, ...lines].filter(Boolean).join('\n');
 }
 
