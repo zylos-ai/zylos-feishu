@@ -20,6 +20,7 @@ import { downloadImage, downloadFile, sendMessage, replyToMessage, extractPermis
 import { getUserInfo } from './lib/contact.js';
 import { listChatMembers } from './lib/chat.js';
 import { sendThreadAware } from './lib/reply-send.js';
+import { applyAttachmentCap, extractPostAttachments, processPostAttachments } from './lib/post-attachments.js';
 import { extractInteractiveText } from './lib/card-text.js';
 import { renderMergeForward, itemsFromResponse } from './lib/merge-forward.js';
 import { sendToC4 as sendToC4Core, createRejectReply } from './lib/c4.js';
@@ -500,8 +501,9 @@ async function getContextWithFallback(containerId, currentMessageId, containerTy
           if (msg.type === 'post' && typeof text === 'string') {
             try {
               const parsed = JSON.parse(text);
-              const content = parsed.content || [];
-              ({ text } = extractPostText(content, msg.id));
+              const attachments = getMixedPostAttachments(parsed);
+              text = extractPostBodyText(parsed, msg.id, attachments);
+              if (attachments) text = appendPostMetadata(text, attachments, msg.id);
             } catch { /* use raw content */ }
           }
           // Resolve @_user_N mentions in lazy-loaded messages
@@ -804,8 +806,10 @@ function parseMessageItemText(msg, fallbackMessageId) {
   if (msg.msg_type === 'text') {
     text = content.text || '';
   } else if (msg.msg_type === 'post') {
-    ({ text } = extractPostText(content.content || [], messageId));
+    const attachments = getMixedPostAttachments(content);
+    text = extractPostBodyText(content, messageId, attachments);
     if (content.title) text = `[${content.title}] ${text}`;
+    if (attachments) text = appendPostMetadata(text, attachments, messageId);
   } else if (msg.msg_type === 'interactive') {
     text = extractInteractiveText(content);
   } else if (msg.msg_type === 'file') {
@@ -1043,6 +1047,48 @@ function extractPostText(paragraphs, messageId) {
   return { text: lines.join('\n'), imageKeys };
 }
 
+function getMixedPostAttachments(content) {
+  const attachments = extractPostAttachments(content);
+  return attachments.some(item => item.type !== 'image') ? attachments : null;
+}
+
+function extractPostBodyText(content, messageId, attachments) {
+  if (!attachments) return extractPostText(content.content || [], messageId).text;
+
+  // Mixed posts render images in the attachment list so they share its cap.
+  const paragraphs = Array.isArray(content.content) ? content.content : [];
+  const textParagraphs = paragraphs.map(paragraph => Array.isArray(paragraph)
+    ? paragraph.filter(element => element && element.tag !== 'img')
+    : paragraph);
+  return extractPostText(textParagraphs, messageId).text;
+}
+
+function appendPostMetadata(text, attachments, messageId) {
+  const { kept, omitted } = applyAttachmentCap(attachments);
+  const lines = kept.map(item => {
+    if (item.type === 'image') return `[image, image_key: ${item.key}, msg_id: ${messageId}]`;
+    if (item.type === 'folder') return `[folder: ${item.name}（文件夹无法下载，请单独发送其中的文件）]`;
+    return `[file: ${item.name}, file_key: ${item.key}, msg_id: ${messageId}]`;
+  });
+  if (omitted > 0) lines.push(`另有 ${omitted} 个附件未处理`);
+  return [text, ...lines].filter(Boolean).join('\n');
+}
+
+function downloadPostAttachments(messageId, items, mode) {
+  const timestamp = new Date().getTime();
+  // Different messages can begin downloading in the same millisecond.
+  const messageSuffix = crypto.createHash('sha256').update(messageId).digest('hex').slice(0, 16);
+  return processPostAttachments({
+    messageId,
+    items,
+    mode,
+    buildPath: (fileName, index) => buildSafeDownloadPath(MEDIA_DIR, `feishu-${timestamp}-${index}-${messageSuffix}`, fileName),
+    download: (id, item, localPath) => item.type === 'image'
+      ? downloadImage(id, item.key, localPath)
+      : downloadFile(id, item.key, localPath),
+  });
+}
+
 // Extract content from Feishu message
 // Returns imageKeys as array (all images from post messages, or single image)
 function extractMessageContent(message) {
@@ -1059,6 +1105,12 @@ function extractMessageContent(message) {
     case 'text':
       return { text: content.text || '', imageKeys: [], fileKey: null, fileName: null };
     case 'post': {
+      const attachments = getMixedPostAttachments(content);
+      if (attachments) {
+        const text = extractPostBodyText(content, message.message_id, attachments);
+        const fullText = content.title ? `[${content.title}] ${text}` : text;
+        return { text: fullText, imageKeys: [], fileKey: null, fileName: null, attachments };
+      }
       if (content.content) {
         const { text, imageKeys } = extractPostText(content.content, message.message_id);
         const fullText = content.title ? `[${content.title}] ${text}` : text;
@@ -1195,7 +1247,8 @@ async function handleMessage(data) {
   console.log(`[feishu] ${chatType} message from ${senderUserId}: ${extracted.deferredMergeForwardId ? '[merge_forward, pending access check]' : ((text || '').substring(0, 50) || '[media]')}...`);
 
   // Build log text with file/image metadata
-  let logText = text;
+  const { attachments } = extracted;
+  let logText = attachments ? appendPostMetadata(text, attachments, messageId) : text;
   for (const imgKey of imageKeys) {
     const imageInfo = `[image, image_key: ${imgKey}, msg_id: ${messageId}]`;
     logText = logText ? `${logText}\n${imageInfo}` : imageInfo;
@@ -1262,6 +1315,14 @@ async function handleMessage(data) {
     });
 
     // Handle images (lazy download: only when message is being sent to C4)
+    if (attachments) {
+      const { lines, paths } = await downloadPostAttachments(messageId, attachments);
+      const body = [cleanText, ...lines].filter(Boolean).join('\n');
+      const msg = formatMessage('p2p', senderName, body, [], paths[0], { quotedContent, threadContext, threadRootId });
+      sendToC4('feishu', endpoint, msg, rejectReply);
+      return;
+    }
+
     if (imageKeys.length > 0) {
       const mediaPaths = [];
       for (const imgKey of imageKeys) {
@@ -1400,6 +1461,20 @@ async function handleMessage(data) {
     });
 
     // Handle images (lazy download: only for messages being sent to C4)
+    if (attachments) {
+      const { lines, paths } = await downloadPostAttachments(messageId, attachments, smartNoMention ? 'smart' : 'download');
+      const body = [cleanText, ...lines].filter(Boolean).join('\n');
+      const msg = formatMessage('group', senderName, body, contextMessages, paths[0], {
+        quotedContent,
+        threadContext,
+        threadRootId,
+        groupName: getGroupName(chatId),
+        smartHint: smartNoMention,
+      });
+      sendToC4('feishu', endpoint, msg, groupRejectReply, markCursorDelivered);
+      return;
+    }
+
     if (imageKeys.length > 0) {
       if (smartNoMention) {
         const msg = formatMessage('group', senderName, cleanLogText || '[image]', contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: true });
