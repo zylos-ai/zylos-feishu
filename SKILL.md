@@ -61,6 +61,7 @@ sandbox:
     - objects.githubusercontent.com
     - release-assets.githubusercontent.com
     - registry.npmmirror.com
+    - cdn.npmmirror.com
   public_web:
     routes: [/feishu/webhook]
 
