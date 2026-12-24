@@ -20,7 +20,7 @@ import { downloadImage, downloadFile, sendMessage, replyToMessage, extractPermis
 import { getUserInfo } from './lib/contact.js';
 import { listChatMembers } from './lib/chat.js';
 import { sendThreadAware } from './lib/reply-send.js';
-import { applyAttachmentCap, getMixedPostAttachments, processPostAttachments } from './lib/post-attachments.js';
+import { describePostAttachments, getMixedPostAttachments, processPostAttachments } from './lib/post-attachments.js';
 import { extractInteractiveText } from './lib/card-text.js';
 import { renderMergeForward, itemsFromResponse } from './lib/merge-forward.js';
 import { sendToC4 as sendToC4Core, createRejectReply } from './lib/c4.js';
@@ -1059,13 +1059,7 @@ function extractPostBodyText(content, messageId, attachments) {
 }
 
 function appendPostMetadata(text, attachments, messageId) {
-  const { kept, omitted } = applyAttachmentCap(attachments);
-  const lines = kept.map(item => {
-    if (item.type === 'image') return `[image, image_key: ${item.key}, msg_id: ${messageId}]`;
-    if (item.type === 'folder') return `[folder: ${item.name} (folders cannot be downloaded. Ask the sender to send the files inside separately)]`;
-    return `[file: ${item.name}, file_key: ${item.key}, msg_id: ${messageId}]`;
-  });
-  if (omitted > 0) lines.push(`[${omitted} more attachments not processed]`);
+  const lines = describePostAttachments(attachments, messageId);
   return [text, ...lines].filter(Boolean).join('\n');
 }
 
@@ -1310,7 +1304,6 @@ async function handleMessage(data) {
         .catch(e => console.error('[feishu] reject reply failed:', e.message))
     });
 
-    // Handle images (lazy download: only when message is being sent to C4)
     if (attachments) {
       const { lines, paths } = await downloadPostAttachments(messageId, attachments);
       const body = [cleanText, ...lines].filter(Boolean).join('\n');
@@ -1319,6 +1312,7 @@ async function handleMessage(data) {
       return;
     }
 
+    // Handle images (lazy download: only when message is being sent to C4)
     if (imageKeys.length > 0) {
       const mediaPaths = [];
       for (const imgKey of imageKeys) {
@@ -1456,7 +1450,6 @@ async function handleMessage(data) {
         .catch(e => console.error('[feishu] reject reply failed:', e.message))
     });
 
-    // Handle images (lazy download: only for messages being sent to C4)
     if (attachments) {
       const { lines, paths } = await downloadPostAttachments(messageId, attachments, smartNoMention ? 'smart' : 'download');
       const body = [cleanText, ...lines].filter(Boolean).join('\n');
@@ -1471,6 +1464,7 @@ async function handleMessage(data) {
       return;
     }
 
+    // Handle images (lazy download: only for messages being sent to C4)
     if (imageKeys.length > 0) {
       if (smartNoMention) {
         const msg = formatMessage('group', senderName, cleanLogText || '[image]', contextMessages, null, { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId), smartHint: true });

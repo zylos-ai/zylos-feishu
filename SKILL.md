@@ -178,7 +178,6 @@ conversation the message belongs to. The message is still sent as a plain
 message to the chat (no reply/quote), as with a bare `<chat_id>`, which also
 still works (see [Session Groups](#session-groups-multi-session-core)).
 To reply, use the `reply via` path exactly as given.
-
 Send attachments per the comm-bridge rules.
 
 ```bash
