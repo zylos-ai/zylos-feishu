@@ -1086,6 +1086,7 @@ function downloadPostAttachments(messageId, items, mode) {
     download: (id, item, localPath) => item.type === 'image'
       ? downloadImage(id, item.key, localPath)
       : downloadFile(id, item.key, localPath),
+    onFailure: (item, reason) => console.error(`[feishu] Post ${item.type} download failed:`, reason),
   });
 }
 

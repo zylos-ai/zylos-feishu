@@ -178,7 +178,6 @@ conversation the message belongs to. The message is still sent as a plain
 message to the chat (no reply/quote), as with a bare `<chat_id>`, which also
 still works (see [Session Groups](#session-groups-multi-session-core)).
 To reply, use the `reply via` path exactly as given.
-Older clients may send incoming files and their accompanying text as two separate messages.
 
 Send attachments per the comm-bridge rules.
 
@@ -262,6 +261,10 @@ $ADM migrate-groups                           # Migrate legacy group config to n
 ```
 
 After changes, restart: `pm2 restart zylos-feishu`
+
+## Receiving Messages
+
+Older clients may send incoming files and their accompanying text as two separate messages.
 
 ## Downloading Media by Resource Key
 
