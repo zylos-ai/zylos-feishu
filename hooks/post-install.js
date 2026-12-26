@@ -19,7 +19,7 @@ import readline from 'readline';
 import { fileURLToPath } from 'url';
 import { DATA_DIR, ZYLOS_DIR } from '../src/lib/config.js';
 import {
-  requireMinCoreVersion,
+  isSandboxHook,
   installLarkCliBinary,
   installLarkCliSkills,
   syncCredentialsToLarkCli,
@@ -107,15 +107,18 @@ if (isInteractive) {
 }
 
 // 4. lark-cli integration (idempotent — safe to re-run on reinstall)
-requireMinCoreVersion();
-console.log('\nIntegrating lark-cli...');
-try {
-  installLarkCliBinary();
-  installLarkCliSkills(SKILL_DIR);
-  syncCredentialsToLarkCli();
-} catch (err) {
-  console.error('lark-cli integration failed:', err.message);
-  process.exit(1);
+if (isSandboxHook()) {
+  console.log('[zylos-feishu] 沙箱安装暂不集成 lark-cli，见 feishu#64。');
+} else {
+  console.log('\nIntegrating lark-cli...');
+  try {
+    installLarkCliBinary();
+    installLarkCliSkills(SKILL_DIR);
+    syncCredentialsToLarkCli();
+  } catch (err) {
+    console.error('lark-cli integration failed:', err.message);
+    process.exit(1);
+  }
 }
 
 // Note: PM2 service is started by Claude after this hook completes.

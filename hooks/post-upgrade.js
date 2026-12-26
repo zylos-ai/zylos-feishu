@@ -17,13 +17,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { DATA_DIR } from '../src/lib/config.js';
 import {
-  requireMinCoreVersion,
+  isSandboxHook,
   installLarkCliBinary,
   installLarkCliSkills,
   syncCredentialsToLarkCli,
 } from './post-install-shared.js';
-
-requireMinCoreVersion();
 
 const __filename_hook = fileURLToPath(import.meta.url);
 const __dirname_hook = path.dirname(__filename_hook);
@@ -331,14 +329,18 @@ if (fs.existsSync(configPath)) {
 //   - installLarkCliSkills:    no-op when all sub-skills present at target version
 //   - syncCredentialsToLarkCli: overwrites keychain every run, so secret
 //                                rotations propagate after `zylos upgrade feishu`
-console.log('\nEnsuring lark-cli integration is in place...');
-try {
-  installLarkCliBinary();
-  installLarkCliSkills(SKILL_DIR);
-  syncCredentialsToLarkCli();
-} catch (err) {
-  console.error('lark-cli integration migration failed:', err.message);
-  process.exit(1);
+if (isSandboxHook()) {
+  console.log('[zylos-feishu] 沙箱安装暂不集成 lark-cli，见 feishu#64。');
+} else {
+  console.log('\nEnsuring lark-cli integration is in place...');
+  try {
+    installLarkCliBinary();
+    installLarkCliSkills(SKILL_DIR);
+    syncCredentialsToLarkCli();
+  } catch (err) {
+    console.error('lark-cli integration migration failed:', err.message);
+    process.exit(1);
+  }
 }
 
 console.log('\n[post-upgrade] Complete!');

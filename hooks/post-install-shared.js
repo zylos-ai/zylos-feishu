@@ -3,7 +3,6 @@
  * Shared helpers for post-install and post-upgrade hooks.
  *
  * Four exported functions:
- *   0. requireMinCoreVersion()          - guard: zylos-core > MIN_CORE_VERSION
  *   1. installLarkCliBinary()           - probe + version check + install/upgrade
  *   2. installLarkCliSkills(skillDir)   - probe + version check + install/upgrade
  *   3. syncCredentialsToLarkCli(opts)   - read the Zylos .env, delegate to
@@ -22,8 +21,6 @@ import { execSync, execFileSync } from 'child_process';
 import { parse as parseDotenv } from 'dotenv';
 import { fileURLToPath } from 'url';
 import { ENV_PATH } from '../src/lib/config.js';
-
-const MIN_CORE_VERSION = '0.5.0';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -75,36 +72,9 @@ function semverCompare(a, b) {
   return 0;
 }
 
-/**
- * Guard: abort if zylos-core is not installed or is too old.
- * Called by both post-install and post-upgrade hooks.
- */
-export function requireMinCoreVersion() {
-  let coreVersion = null;
-  try {
-    coreVersion = execSync('zylos --version', {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-  } catch {
-    // not installed or not on PATH
-  }
-  if (!coreVersion) {
-    console.error(
-      `${LOG_PREFIX} requires zylos-core > ${MIN_CORE_VERSION}, but \`zylos --version\` could not be read.`
-    );
-    console.error(
-      `${LOG_PREFIX} Aborting to avoid a broken install. Please run: zylos upgrade --self  (then retry).`
-    );
-    process.exit(1);
-  }
-  if (semverCompare(coreVersion, MIN_CORE_VERSION) <= 0) {
-    console.error(
-      `${LOG_PREFIX} requires zylos-core > ${MIN_CORE_VERSION}, found ${coreVersion}.`
-    );
-    console.error(`${LOG_PREFIX} Please run: zylos upgrade --self  (then retry).`);
-    process.exit(1);
-  }
+// Core mounts the host gateway socket for sandbox lifecycle hooks.
+export function isSandboxHook(socketPath = '/zylos/sock/host.sock') {
+  return fs.existsSync(socketPath);
 }
 
 function getTargetVersion() {
@@ -270,9 +240,7 @@ export function syncCredentialsToLarkCli(opts = {}) {
   if (!appId || !appSecret) {
     console.warn(
       `${LOG_PREFIX} FEISHU_APP_ID or FEISHU_APP_SECRET is missing. Skipping lark-cli keychain sync. ` +
-      'On the host, set the variables in ZYLOS_DIR/.env (default ~/zylos/.env) and rerun the sync. ' +
-      'On a fresh sandbox install, credential sync waits for owner approval of sandbox env. ' +
-      'After approval, the service can authenticate and a later upgrade or sync rerun can read the credentials.'
+      'On the host, set the variables in ZYLOS_DIR/.env (default ~/zylos/.env) and rerun the sync.'
     );
     return { skipped: true, reason: 'credentials_missing' };
   }
