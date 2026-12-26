@@ -3,6 +3,7 @@
  * Shared helpers for post-install and post-upgrade hooks.
  *
  * Four exported functions:
+ *   0. isSandboxHook(socketPath)      - detect the sandbox host gateway socket
  *   1. installLarkCliBinary()           - probe + version check + install/upgrade
  *   2. installLarkCliSkills(skillDir)   - probe + version check + install/upgrade
  *   3. syncCredentialsToLarkCli(opts)   - read the Zylos .env, delegate to
