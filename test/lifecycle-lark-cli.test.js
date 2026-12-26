@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { isSandboxHook } from '../hooks/post-install-shared.js';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
-const skipMessage = '沙箱安装暂不集成 lark-cli';
+const skipMessage = '[zylos-feishu] Running in a sandbox: skipping lark-cli integration (see zylos-feishu#64).';
 
 function runHook(t, hook, { sandbox = false, rootAtZylos = false, failSync = false } = {}) {
   const fixture = mkdtempSync(path.join(tmpdir(), 'zylos-feishu-hook-'));

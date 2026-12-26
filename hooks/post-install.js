@@ -108,7 +108,7 @@ if (isInteractive) {
 
 // 4. lark-cli integration (idempotent — safe to re-run on reinstall)
 if (isSandboxHook()) {
-  console.log('[zylos-feishu] 沙箱安装暂不集成 lark-cli，见 feishu#64。');
+  console.log('[zylos-feishu] Running in a sandbox: skipping lark-cli integration (see zylos-feishu#64).');
 } else {
   console.log('\nIntegrating lark-cli...');
   try {

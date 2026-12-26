@@ -330,7 +330,7 @@ if (fs.existsSync(configPath)) {
 //   - syncCredentialsToLarkCli: overwrites keychain every run, so secret
 //                                rotations propagate after `zylos upgrade feishu`
 if (isSandboxHook()) {
-  console.log('[zylos-feishu] 沙箱安装暂不集成 lark-cli，见 feishu#64。');
+  console.log('[zylos-feishu] Running in a sandbox: skipping lark-cli integration (see zylos-feishu#64).');
 } else {
   console.log('\nEnsuring lark-cli integration is in place...');
   try {
