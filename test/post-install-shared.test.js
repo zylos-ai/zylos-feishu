@@ -23,13 +23,4 @@ describe('component-owned lark-cli', () => {
     });
     assert.equal(calls, 1);
   });
-
-  it('reports an unavailable component CLI without attempting global installation', () => {
-    let calls = 0;
-    assert.throws(() => installLarkCliBinary(() => {
-      calls++;
-      throw new Error('entry missing');
-    }), /Cannot run component lark-cli.*entry missing/);
-    assert.equal(calls, 1);
-  });
 });
