@@ -107,7 +107,15 @@ Sandbox hooks configure lark-cli in the sandbox HOME, which is temporary by defa
 2. Generate a QR code with `lark-cli --profile feishu auth qrcode "<verification_url>" --output <qr.png>`. Send the authorization URL and QR code to the user.
 3. After the user confirms authorization, run `lark-cli --profile feishu auth login --device-code <device_code>` using the code returned in step 1.
 
-If a bot call reports missing scopes, retry with `--as user` when the operation supports user identity. If user authorization also lacks scopes, offer authorization for the missing scopes. If the user requests all scopes, run `lark-cli --profile feishu auth login --domain all --no-wait --json`. Always include `--profile feishu` in the login commands.
+**Permission fallback strategy**:
+When an operation fails due to missing scope (`missing_scope` / `unauthorized` error):
+1. **Retry with `--as user`** — bot identity has limited scopes; user identity often has broader access. If the bot call fails, retry the same command with `--as user` before giving up.
+2. **If user auth also lacks the scope**, initiate a re-authorization flow. Present the user with two options:
+   - **Minimum permissions** — only the scope(s) required for the current operation: `lark-cli --profile feishu auth login --scope "<missing_scope_1> <missing_scope_2>" --no-wait --json`
+   - **Full permissions** — authorize all available scopes at once: `lark-cli --profile feishu auth login --domain all --no-wait --json`
+3. Use `--no-wait --json` to get the device flow URL, generate a QR code (`lark-cli --profile feishu auth qrcode`), and send both to the user. After the user confirms, complete with `lark-cli --profile feishu auth login --device-code <code>`.
+4. Do NOT silently fail or tell the user "permission not available" — always offer the re-authorization path.
+5. **All `auth login` invocations MUST include `--profile feishu`** to ensure credentials land in the correct named profile, especially when zylos-lark is also installed on the same machine.
 
 ### Module Index
 
