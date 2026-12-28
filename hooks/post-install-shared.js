@@ -71,6 +71,7 @@ export function requireMinCoreVersion() {
     console.error(`${LOG_PREFIX} Please run: zylos upgrade --self  (then retry).`);
     process.exit(1);
   }
+  return coreVersion;
 }
 
 /** Verify that the dependency installed with this component can run. */

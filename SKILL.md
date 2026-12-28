@@ -9,6 +9,9 @@ description: >-
   drive, wiki, OKR, approval, attendance, video meetings, minutes, Miaoda/Spark
   apps, OpenAPI.
 type: communication
+engines: {
+  # zylos: ">=X.Y.Z"  # Set the verified Core minimum before release.
+}
 
 c4:
   delivery: stdin
@@ -83,10 +86,8 @@ Depends on: comm-bridge (C4 message routing).
 
 ## Bundled Capability Modules (lark-cli)
 
-The component includes lark-cli with its capability modules. Use `lark-cli skills list` to discover modules and `lark-cli skills read <module>` to read their instructions before invoking commands.
+The component includes lark-cli with its capability modules. Use `lark-cli --profile feishu skills list` to discover modules and `lark-cli --profile feishu skills read <module>` to read their instructions before invoking commands.
 
-- Host mode: run `lark-cli ...` directly.
-- Sandbox mode: prefix every lark-cli invocation with `zylos component exec feishu --`, including skills and authentication commands. Place files to upload in `~/zylos/workspace/share/feishu/` and pass relative filenames. Download files to the same shared directory using relative output filenames.
 - Install and upgrade hooks verify the component-owned CLI and synchronize App credentials when available.
 
 A fresh sandbox install skips lark-cli credential sync until the owner approves the App ID and Secret in `sandbox.env`. After approval, the service and lifecycle hooks can read the projected values. A later upgrade or a credential sync rerun in the sandbox can use them.
@@ -98,21 +99,19 @@ Sandbox hooks configure lark-cli in the sandbox HOME, which is temporary by defa
 > ⚠️ **Prefer user identity for content operations.** When querying or editing documents, wiki / knowledge bases, drive files, sheets, or Base via lark-cli, default to `--as user` (OAuth-authorized; the refresh token rotates automatically, with expiry defined by the auth response). Rationale: user-owned content generally requires user identity — the bot identity only sees resources accessible to the bot or its app (bot scopes are granted in the developer console), so bot-identity queries against a user's content typically return empty results. This is a default, not a blanket rule: sub-skills define legitimate bot paths (e.g. Wiki app-owned spaces and bot node creation, Drive version operations, Base bot create/copy and single bot retry), and the target sub-skill's identity guidance takes precedence over this note. Bot identity remains appropriate for IM messaging operations.
 
 - `--as bot` works out of the box for app/tenant-level operations (IM messaging, contacts, events). No extra login needed.
-- `--as user` is the default for content operations (docs, wiki, drive, sheets, Base — see note above) and is required for surfaces tied to a real user's data (calendar, mail-write, tasks, attendance, OKR, minutes, VC-agent). In Host mode, the user runs `lark-cli --profile feishu auth login --domain <name>` once. In Sandbox mode, use the two-step device flow below. On auth failure lark-cli exits with a `<domain>_user_login_required` error envelope; the agent should detect this and notify the owner of the login command.
+- `--as user` is the default for content operations (docs, wiki, drive, sheets, Base — see note above) and is required for surfaces tied to a real user's data (calendar, mail-write, tasks, attendance, OKR, minutes, VC-agent). If lark-cli reports `<domain>_user_login_required`, start device authorization.
 
-**Permission fallback strategy**:
-When an operation fails due to missing scope (`missing_scope` / `unauthorized` error):
-1. **Retry with `--as user`** — bot identity has limited scopes; user identity often has broader access. If the bot call fails, retry the same command with `--as user` before giving up.
-2. **If user auth also lacks the scope**, initiate a re-authorization flow. Present the user with two options:
-   - **Minimum permissions** — only the scope(s) required for the current operation: `lark-cli --profile feishu auth login --scope "<missing_scope_1> <missing_scope_2>"`
-   - **Full permissions** — authorize all available scopes at once: `lark-cli --profile feishu auth login --domain all`
-3. Use `--no-wait --json` to get the device flow URL, generate a QR code (`lark-cli --profile feishu auth qrcode`), and send both to the user. After the user confirms, complete with `lark-cli --profile feishu auth login --device-code <code>`.
-4. Do NOT silently fail or tell the user "permission not available" — always offer the re-authorization path.
-5. **All `auth login` invocations MUST include `--profile feishu`** to ensure credentials land in the correct named profile, especially when zylos-lark is also installed on the same machine.
+**Device authorization**
+
+1. Run `lark-cli --profile feishu auth login --domain <name> --no-wait --json` to authorize a domain. For specific missing permissions, use `lark-cli --profile feishu auth login --scope "<scope1> <scope2>" --no-wait --json`.
+2. Generate a QR code with `lark-cli --profile feishu auth qrcode "<verification_url>" --output <qr.png>`. Send the authorization URL and QR code to the user.
+3. After the user confirms authorization, run `lark-cli --profile feishu auth login --device-code <device_code>` using the code returned in step 1.
+
+If a bot call reports missing scopes, retry with `--as user` when the operation supports user identity. If user authorization also lacks scopes, offer authorization for the missing scopes. If the user requests all scopes, run `lark-cli --profile feishu auth login --domain all --no-wait --json`. Always include `--profile feishu` in the login commands.
 
 ### Module Index
 
-Use the module names below with `lark-cli skills read <module>`.
+Use the module names below with `lark-cli --profile feishu skills read <module>`.
 
 #### Messaging & people
 | Module | Use when… |
@@ -171,11 +170,11 @@ Use the module names below with `lark-cli skills read <module>`.
 
 ### Loading Convention
 
-Before running `lark-cli <module> <subcmd>`:
+Before running `lark-cli --profile feishu <module> <subcmd>`:
 
-1. Run `lark-cli skills list` and `lark-cli skills read <module>` to confirm exact subcommands, flags, and required vs. optional args.
-2. If the module instructions reference additional documents under `references/`, read each relevant document with `lark-cli skills read <module> references/<file>`.
-3. Run the command with `--profile feishu`: `lark-cli --profile feishu <module> <subcmd> ...`. In Sandbox mode, prefix every CLI invocation above with `zylos component exec feishu --`.
+1. Run `lark-cli --profile feishu skills list` and `lark-cli --profile feishu skills read <module>` to confirm exact subcommands, flags, and required vs. optional args.
+2. If the module instructions reference additional documents under `references/`, read each relevant document with `lark-cli --profile feishu skills read <module> references/<file>`.
+3. Run the command with `--profile feishu`: `lark-cli --profile feishu <module> <subcmd> ...`.
 
 The `--profile feishu` flag selects this component's credentials. Always include it — without it, lark-cli uses whichever profile is active, which may belong to zylos-lark if both are installed.
 

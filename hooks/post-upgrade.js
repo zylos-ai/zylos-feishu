@@ -14,6 +14,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { ensureLegacyLarkCli } from './legacy-lark-cli.js';
 import { DATA_DIR } from '../src/lib/config.js';
 import {
   requireMinCoreVersion,
@@ -21,7 +22,7 @@ import {
   syncCredentialsToLarkCli,
 } from './post-install-shared.js';
 
-requireMinCoreVersion();
+const coreVersion = requireMinCoreVersion();
 
 function timestampSuffix() {
   return new Date().toISOString().replace(/[:.]/g, '-');
@@ -320,6 +321,7 @@ if (fs.existsSync(configPath)) {
 console.log('\nEnsuring lark-cli integration is in place...');
 try {
   installLarkCliBinary();
+  ensureLegacyLarkCli(coreVersion);
   syncCredentialsToLarkCli();
 } catch (err) {
   console.error('lark-cli integration migration failed:', err.message);

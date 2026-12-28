@@ -21,11 +21,18 @@ function runHook(t, hook, command, useZylosDir, { credentials = false, cliExit =
     fs.writeFileSync(path.join(bin, 'zylos'), '#!/bin/sh\n' + command + '\n', { mode: 0o700 });
   }
 
+  fs.writeFileSync(path.join(bin, 'npm'), [
+    '#!/bin/sh',
+    'test "$*" = "install -g @larksuite/cli@1.0.81" || exit 2',
+    'printf "%s\\n" "#!/bin/sh" "echo lark-cli version 1.0.81" > "${0%/*}/lark-cli"',
+    '/bin/chmod +x "${0%/*}/lark-cli"',
+  ].join('\n') + '\n', { mode: 0o700 });
+
   // Use the real hook and shell version probe, with a local CLI fixture.
   fs.cpSync(path.join(root, 'hooks'), path.join(fixture, 'hooks'), { recursive: true });
   fs.mkdirSync(path.join(fixture, 'src/lib'), { recursive: true });
   fs.copyFileSync(path.join(root, 'src/lib/config.js'), path.join(fixture, 'src/lib/config.js'));
-  fs.writeFileSync(path.join(fixture, 'package.json'), '{"type":"module"}');
+  fs.copyFileSync(path.join(root, 'package.json'), path.join(fixture, 'package.json'));
   const cliDir = path.join(fixture, 'node_modules/@larksuite/cli/scripts');
   fs.mkdirSync(cliDir, { recursive: true });
   fs.writeFileSync(path.join(cliDir, 'package.json'), '{"type":"commonjs"}');
@@ -79,6 +86,7 @@ for (const hook of ['post-install.js', 'post-upgrade.js']) {
       const result = runHook(t, hook, undefined, useZylosDir);
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, /skipping Core version check/);
+      assert.doesNotMatch(result.stdout, /global lark-cli/);
       assert.match(result.stdout, /Complete!/);
     });
     test(label + ' accepts compatible installed Core', t => {

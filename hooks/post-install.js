@@ -16,6 +16,7 @@
 import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
+import { ensureLegacyLarkCli } from './legacy-lark-cli.js';
 import { DATA_DIR, ZYLOS_DIR } from '../src/lib/config.js';
 import {
   requireMinCoreVersion,
@@ -101,10 +102,11 @@ if (isInteractive) {
 }
 
 // 4. lark-cli integration (idempotent — safe to re-run on reinstall)
-requireMinCoreVersion();
+const coreVersion = requireMinCoreVersion();
 console.log('\nIntegrating lark-cli...');
 try {
   installLarkCliBinary();
+  ensureLegacyLarkCli(coreVersion);
   syncCredentialsToLarkCli();
 } catch (err) {
   console.error('lark-cli integration failed:', err.message);
