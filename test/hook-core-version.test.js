@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-function runHook(t, hook, command, useZylosDir, { credentials = false, cliExit = 0, lang } = {}) {
+function runHook(t, hook, command, useZylosDir, { credentials = false, cliExit = 0, lang, sandbox = false } = {}) {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-hook-version-'));
   t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
   const bin = path.join(fixture, 'bin');
@@ -54,6 +54,25 @@ function runHook(t, hook, command, useZylosDir, { credentials = false, cliExit =
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(path.join(root, '.env'), 'FEISHU_APP_ID=fixture-app\nFEISHU_APP_SECRET=fixture-secret\n');
   }
+  if (sandbox) {
+    // Call the version gate and legacy installer without running writes to /zylos.
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { requireMinCoreVersion } from './hooks/post-install-shared.js';
+      import { ensureLegacyLarkCli } from './hooks/legacy-lark-cli.js';
+      const coreVersion = requireMinCoreVersion();
+      assert.equal(coreVersion, undefined);
+      ensureLegacyLarkCli(coreVersion);
+    `], {
+      cwd: fixture,
+      env: { HOME: home, ZYLOS_DIR: '/zylos', PATH: bin },
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.equal(fs.existsSync(path.join(bin, 'zylos-called')), false);
+    assert.equal(fs.existsSync(path.join(bin, 'lark-cli')), false);
+    return result;
+  }
   return spawnSync(process.execPath, [path.join(fixture, 'hooks', hook)], {
     env: { HOME: home, ...(useZylosDir ? { ZYLOS_DIR: zylos } : {}), PATH: bin, ...(lang ? { FEISHU_LANG: lang } : {}) },
     encoding: 'utf8',
@@ -61,55 +80,47 @@ function runHook(t, hook, command, useZylosDir, { credentials = false, cliExit =
   });
 }
 
-for (const hook of ['post-install.js', 'post-upgrade.js']) {
-  test(hook + ' rejects nonstandard Core version output', t => {
-    const result = runHook(t, hook, 'echo v9.9.9', true);
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /requires zylos-core/);
-  });
-  test(hook + ' rejects a failed version command that disappears before lookup', t => {
-    // The version call fails with 1, and a subsequent command -v cannot find it.
-    const result = runHook(t, hook, '/bin/mv "$0" "$0.unavailable" && exit 1', true);
+const guardHook = 'post-upgrade.js';
+
+test('Core guard skips when zylos is unavailable', t => {
+  const result = runHook(t, guardHook, undefined, true);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /skipping Core version check/);
+  assert.doesNotMatch(result.stdout, /global lark-cli/);
+  assert.match(result.stdout, /Complete!/);
+});
+
+for (const [name, command] of [
+  ['minimum version', 'echo 0.5.0'],
+  ['older version', 'echo 0.4.9'],
+  ['empty version', 'exit 0'],
+  ['unparsable version', 'echo invalid'],
+  ['nonstandard version output', 'echo v9.9.9'],
+  ['failed version command', 'exit 1'],
+  ['existing command returning 127', 'exit 127'],
+  ['a failed command that disappears before lookup', '/bin/mv "$0" "$0.unavailable" && exit 1'],
+]) {
+  test('Core guard rejects ' + name, t => {
+    const result = runHook(t, guardHook, command, true);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /requires zylos-core/);
     assert.doesNotMatch(result.stdout, /skipping Core version check/);
   });
-  test(hook + ' aborts when the packaged CLI cannot run', t => {
-    const result = runHook(t, hook, 'echo 1.1.5', true, { cliExit: 1 });
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /Cannot run component lark-cli/);
-  });
+}
 
-  for (const useZylosDir of [true, false]) {
-    const label = hook + (useZylosDir ? ' with ZYLOS_DIR' : ' without ZYLOS_DIR');
-    test(label + ' skips the Core gate if zylos is unavailable', t => {
-      const result = runHook(t, hook, undefined, useZylosDir);
-      assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout, /skipping Core version check/);
-      assert.doesNotMatch(result.stdout, /global lark-cli/);
-      assert.match(result.stdout, /Complete!/);
-    });
-    test(label + ' accepts compatible installed Core', t => {
-      const result = runHook(t, hook, 'echo 1.1.5', useZylosDir);
-      assert.equal(result.status, 0, result.stderr);
-      assert.doesNotMatch(result.stdout, /skipping Core version check/);
-    });
-    for (const [name, command] of [
-      ['minimum version', 'echo 0.5.0'],
-      ['older version', 'echo 0.4.9'],
-      ['empty version', 'exit 0'],
-      ['unparsable version', 'echo invalid'],
-      ['failed version command', 'exit 1'],
-      ['existing command returning 127', 'exit 127'],
-    ]) {
-      test(label + ' rejects ' + name, t => {
-        const result = runHook(t, hook, command, useZylosDir);
-        assert.equal(result.status, 1, result.stderr);
-        assert.match(result.stderr, /requires zylos-core/);
-        assert.doesNotMatch(result.stdout, /skipping Core version check/);
-      });
-    }
-  }
+test('post-upgrade aborts when the packaged CLI cannot run', t => {
+  const result = runHook(t, guardHook, 'echo 1.1.5', true, { cliExit: 1 });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Cannot run component lark-cli/);
+});
+
+for (const hook of ['post-install.js', 'post-upgrade.js']) {
+  test(hook + ' installs the pinned global CLI on compatible legacy Core', t => {
+    const result = runHook(t, hook, 'echo 1.1.5', true);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /installing global lark-cli 1\.0\.81/);
+    assert.match(result.stdout, /Complete!/);
+  });
 }
 
 for (const useZylosDir of [true, false]) {
@@ -119,3 +130,9 @@ for (const useZylosDir of [true, false]) {
     assert.match(result.stdout, /credential fixture verified/);
   });
 }
+
+test('sandbox skips Core probing and global installation even when zylos is on PATH', t => {
+  const stub = ': > "${0%/*}/zylos-called"; exit 1';
+  const result = runHook(t, guardHook, stub, true, { sandbox: true });
+  assert.equal(result.status, 0, result.stderr);
+});

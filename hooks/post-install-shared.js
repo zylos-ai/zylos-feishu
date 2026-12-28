@@ -37,6 +37,9 @@ function semverCompare(a, b) {
  * Called by both post-install and post-upgrade hooks.
  */
 export function requireMinCoreVersion() {
+  // Core mounts the sandbox root at /zylos. A system zylos can still be on PATH.
+  if (process.env.ZYLOS_DIR === '/zylos') return undefined;
+
   let coreVersion = null;
   try {
     coreVersion = execSync('zylos --version', {
