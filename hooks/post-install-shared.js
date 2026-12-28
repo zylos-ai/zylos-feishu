@@ -282,7 +282,7 @@ export function ensureLarkCliConfigured({ platform = process.platform, execFile 
       };
 
       const config = readLarkCliConfig(configPath);
-      if (config.status === 'invalid') return warn('existing configuration is unreadable. See SKILL.md for recovery.');
+      if (config.status === 'invalid') return warn(`existing configuration at ${configPath} is unreadable`);
       const apps = config.data?.apps ?? [];
       const app = apps.find(candidate => candidate && candidate.name === 'feishu');
       if (app) {
