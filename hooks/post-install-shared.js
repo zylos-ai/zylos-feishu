@@ -242,23 +242,16 @@ function shellQuote(text) {
 }
 
 const STARTUP_TIMEOUT_MS = 30_000;
-const STALE_LOCK_MS = 60_000;
 
 /** Only initialize a missing profile in the current CLI home. Run outside the service event loop. */
-export function ensureLarkCliConfigured({ execFile = execFileSync, timeoutMs = STARTUP_TIMEOUT_MS } = {}) {
+export function ensureLarkCliConfigured({ platform = process.platform, execFile = execFileSync, timeoutMs = STARTUP_TIMEOUT_MS } = {}) {
+  if (platform !== 'linux') return 'skipped';
+
   const deadline = performance.now() + timeoutMs;
   const remaining = () => Math.max(0, deadline - performance.now());
   const warn = reason => {
     console.warn(`${LOG_PREFIX} lark-cli startup setup: ${reason}`);
     return 'warned';
-  };
-  const runCli = (file, args, options) => {
-    const budgetMs = remaining();
-    if (budgetMs <= 0) throw new Error('startup deadline reached');
-    // The npm CLI entry starts a subprocess. timeout bounds the entire command group.
-    return execFile('/usr/bin/timeout', ['--signal=KILL', `${budgetMs / 1000}s`, file, ...args], {
-      ...options, stdio: ['pipe', 'ignore', 'ignore'],
-    });
   };
 
   try {
@@ -273,43 +266,38 @@ export function ensureLarkCliConfigured({ execFile = execFileSync, timeoutMs = S
     const directory = path.dirname(configPath);
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const dirFd = fs.openSync(directory, 'r');
-    const lockPath = path.join(directory, '.zylos-lark-cli-startup.lock');
     try {
-      // Keep the directory lock until the CLI exits. Serializes orphan takeover
-      // and config writes even when both components share the Host CLI home.
+      // Both components may share this directory. Keep the lock through the write.
       execFileSync('/usr/bin/flock', ['-x', '-w', String(remaining() / 1000), '3'], {
         stdio: ['ignore', 'ignore', 'ignore', dirFd],
       });
       if (!remaining()) return warn('timed out waiting for the configuration lock');
-      const lock = fs.lstatSync(lockPath, { throwIfNoEntry: false });
-      if (lock) {
-        if (Date.now() - lock.mtimeMs <= STALE_LOCK_MS) return warn('a previous startup lock still exists');
-        fs.unlinkSync(lockPath);
-      }
-      const lockFd = fs.openSync(lockPath, 'wx', 0o600);
-      try {
-        fs.writeFileSync(lockFd, JSON.stringify({ pid: process.pid, time: Date.now() }) + '\n');
-        const config = readLarkCliConfig(configPath);
-        if (config.status === 'invalid') return warn('existing configuration is unreadable. See SKILL.md for recovery.');
-        const apps = config.data?.apps ?? [];
-        const app = apps.find(candidate => candidate && candidate.name === 'feishu');
-        if (app) {
-          if (app.appId === appId && larkCliSecretStorePresent(getLarkCliKeychainDir(), appId)) {
-            return 'present';
-          }
-          const expression = `import(${JSON.stringify(import.meta.url)}).then(m => m.syncCredentialsToLarkCli())`;
-          return warn(`the profile has a different app ID or missing keychain files. Run in the current environment: node -e ${shellQuote(expression)}`);
+      const runCli = (file, args, options) => {
+        const budgetMs = remaining();
+        if (budgetMs <= 0) throw new Error('startup deadline reached');
+        // The timeout process inherits the lock while it supervises the CLI group.
+        return execFile('/usr/bin/timeout', ['--signal=KILL', `${budgetMs / 1000}s`, file, ...args], {
+          ...options, stdio: ['pipe', 'ignore', 'ignore', dirFd],
+        });
+      };
+
+      const config = readLarkCliConfig(configPath);
+      if (config.status === 'invalid') return warn('existing configuration is unreadable. See SKILL.md for recovery.');
+      const apps = config.data?.apps ?? [];
+      const app = apps.find(candidate => candidate && candidate.name === 'feishu');
+      if (app) {
+        if (app.appId === appId && larkCliSecretStorePresent(getLarkCliKeychainDir(), appId)) {
+          return 'present';
         }
-        // The CLI keychain stores app secrets by app ID across profiles.
-        if (apps.some(candidate => candidate?.appId === appId)) {
-          return warn('another profile already uses this app ID');
-        }
-        syncCredentialsToLarkCli({ ...credentials, execFile: runCli });
-        return 'filled';
-      } finally {
-        fs.closeSync(lockFd);
-        fs.unlinkSync(lockPath);
+        const expression = `import(${JSON.stringify(import.meta.url)}).then(m => m.syncCredentialsToLarkCli())`;
+        return warn(`the profile has a different app ID or missing keychain files. Run in the current environment: node -e ${shellQuote(expression)}`);
       }
+      // The CLI keychain stores app secrets by app ID across profiles.
+      if (apps.some(candidate => candidate?.appId === appId)) {
+        return warn('another profile already uses this app ID');
+      }
+      syncCredentialsToLarkCli({ ...credentials, execFile: runCli });
+      return 'filled';
     } finally {
       fs.closeSync(dirFd);
     }
