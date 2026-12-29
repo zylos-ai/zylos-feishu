@@ -104,6 +104,10 @@ Sandbox hooks configure lark-cli in the component's sandbox HOME. Login state su
 
 After switching between Host and Sandbox, the service adds this component's lark-cli app profile at startup if it is missing. If lark-cli still reports that it is unconfigured, restart the service with `pm2 restart zylos-feishu`. Sign in again in the new mode with `lark-cli --profile feishu auth login` if you need user access there.
 
+To check Feishu bot authentication with a read-only request, run
+`lark-cli --profile feishu im +chat-list --as bot --page-size 1` using the
+command entry point for your Core version described above.
+
 **Identity (`--as bot` vs `--as user`)**:
 
 > ⚠️ **Prefer user identity for content operations.** When querying or editing documents, wiki / knowledge bases, drive files, sheets, or Base via lark-cli, default to `--as user` (OAuth-authorized; the refresh token rotates automatically, with expiry defined by the auth response). Rationale: user-owned content generally requires user identity — the bot identity only sees resources accessible to the bot or its app (bot scopes are granted in the developer console), so bot-identity queries against a user's content typically return empty results. This is a default, not a blanket rule: sub-skills define legitimate bot paths (e.g. Wiki app-owned spaces and bot node creation, Drive version operations, Base bot create/copy and single bot retry), and the target sub-skill's identity guidance takes precedence over this note. Bot identity remains appropriate for IM messaging operations.
@@ -230,26 +234,6 @@ EOF
 Direct send (bypasses C4 logging, for testing only):
 ```bash
 node ~/zylos/.claude/skills/feishu/scripts/send.js <chat_id> "Hello!"
-```
-
-### CLI Commands
-
-```bash
-# Test authentication
-npm run cli test
-
-# Send messages
-npm run cli send-group oc_xxx "Hello"
-
-# Documents
-npm run cli doc <doc_id>
-npm run cli sheet-read <token> <range>
-
-# Calendar
-npm run cli calendar --days 7
-
-# Groups
-npm run cli chats
 ```
 
 ## Admin CLI

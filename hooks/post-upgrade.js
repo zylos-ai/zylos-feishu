@@ -14,6 +14,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { archiveLegacyReferences } from './archive-legacy-references.js';
 import { ensureLegacyLarkCli } from './legacy-lark-cli.js';
 import { DATA_DIR } from '../src/lib/config.js';
 import {
@@ -327,5 +328,7 @@ try {
   console.error('lark-cli integration migration failed:', err.message);
   process.exit(1);
 }
+
+archiveLegacyReferences();
 
 console.log('\n[post-upgrade] Complete!');
