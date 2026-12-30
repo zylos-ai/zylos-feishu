@@ -9,15 +9,12 @@ import fs from 'fs';
 import path from 'path';
 import { execSync, execFileSync } from 'child_process';
 import { parse as parseDotenv } from 'dotenv';
-import { fileURLToPath } from 'url';
 import { ENV_PATH } from '../src/lib/config.js';
+import { INITIALIZED_MARKER, isLarkCliStateInitialized, LARK_CLI_ENTRY, resolveLarkCliState } from '../src/lib/lark-cli-state.js';
+import { initializeLarkCliState, withLarkCliLock } from '../src/lib/lark-cli-migration.js';
 
 const MIN_CORE_VERSION = '0.5.0';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const LARK_CLI_ENTRY = path.resolve(__dirname, '..', 'node_modules/@larksuite/cli/scripts/run.js');
 const LARK_BRAND = 'feishu';
 const DEFAULT_LARK_LANG = 'zh';
 const LOG_PREFIX = '[zylos-feishu]';
@@ -90,33 +87,8 @@ export function installLarkCliBinary(execFile = execFileSync) {
   }
 }
 
-const LARK_CLI_KEYCHAIN_SERVICE = 'lark-cli';
 const LARK_CLI_MASTER_KEY_BYTES = 32; // keychain_other.go masterKeyBytes
 const LARK_CLI_MIN_ENC_BYTES = 12 + 16; // AES-GCM iv + tag
-
-/** lark-cli's config.json path (honours LARKSUITE_CLI_CONFIG_DIR like lark-cli). */
-export function getLarkCliConfigPath(env = process.env) {
-  const base = env.LARKSUITE_CLI_CONFIG_DIR || path.join(env.HOME || '', '.lark-cli');
-  return path.join(base, 'config.json');
-}
-
-/**
- * Directory of lark-cli's file-based keychain on Linux
- * (internal/keychain/keychain_other.go StorageDir, lark-cli 1.0.81):
- * $LARKSUITE_CLI_DATA_DIR/lark-cli when that is an absolute path, else
- * ~/.local/share/lark-cli (XDG_DATA_HOME is not honoured by lark-cli).
- * Returns null on platforms where lark-cli uses the OS keychain
- * (macOS Keychain, Windows registry/DPAPI), which we cannot inspect offline.
- */
-export function getLarkCliKeychainDir(env = process.env, platform = process.platform) {
-  if (platform !== 'linux') return null;
-  const override = env.LARKSUITE_CLI_DATA_DIR;
-  // eslint-disable-next-line no-control-regex
-  if (override && path.isAbsolute(override) && !/[\x00-\x1f\x7f]/.test(override)) {
-    return path.join(path.resolve(override), LARK_CLI_KEYCHAIN_SERVICE);
-  }
-  return path.join(env.HOME || '', '.local', 'share', LARK_CLI_KEYCHAIN_SERVICE);
-}
 
 /**
  * Cheap offline check that lark-cli's encrypted store still holds a secret
@@ -199,9 +171,9 @@ function readLarkCliCredentials({ appId, appSecret, lang, envFile = ENV_PATH } =
  * Secret is piped via stdin so it never appears in the process listing.
  */
 export function syncCredentialsToLarkCli(opts = {}) {
-  const { execFile = execFileSync } = opts;
+  const { execFile = execFileSync, state = resolveLarkCliState() } = opts;
 
-  const { appId, appSecret, lang } = readLarkCliCredentials(opts);
+  const { appId, appSecret, lang } = readLarkCliCredentials({ envFile: path.join(state.root, '.env'), ...opts });
 
   if (!appId || !appSecret) {
     console.warn(
@@ -213,6 +185,35 @@ export function syncCredentialsToLarkCli(opts = {}) {
     return { skipped: true, reason: 'credentials_missing' };
   }
 
+  const credentials = { appId, appSecret, lang };
+  if (state.directory && state.platform === 'linux') {
+    withLarkCliLock(state, lockFd => {
+      const writeLocked = target => writeLarkCliCredentials(credentials, target, execFile, lockFd);
+      if (initializeLarkCliState(state, appId, writeLocked) !== 'initialized') writeLocked(state);
+    });
+  } else {
+    writeLarkCliCredentials(credentials, state, execFile);
+    if (state.directory && state.platform === 'darwin') {
+      try {
+        fs.writeFileSync(path.join(state.directory, INITIALIZED_MARKER), '1\n', { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+    }
+  }
+
+  console.log(`${LOG_PREFIX} synced App credentials to lark-cli (brand=${LARK_BRAND}, lang=${lang})`);
+
+  return {
+    appId,
+    brand: LARK_BRAND,
+    lang,
+    configPath: state.configPath,
+    keychainID: `appsecret:${appId}`,
+  };
+}
+
+function writeLarkCliCredentials({ appId, appSecret, lang }, state, execFile, lockFd) {
   execFile(process.execPath, [
     LARK_CLI_ENTRY,
     'config', 'init',
@@ -222,19 +223,23 @@ export function syncCredentialsToLarkCli(opts = {}) {
     '--name', LARK_BRAND,
     '--lang', lang,
   ], {
+    env: state.env,
     input: appSecret + '\n',
-    stdio: ['pipe', 'inherit', 'inherit'],
+    stdio: lockFd === undefined ? ['pipe', 'inherit', 'inherit'] : ['pipe', 'inherit', 'inherit', lockFd],
   });
+}
 
-  console.log(`${LOG_PREFIX} synced App credentials to lark-cli (brand=${LARK_BRAND}, lang=${lang})`);
-
-  return {
-    appId,
-    brand: LARK_BRAND,
-    lang,
-    configPath: path.join(process.env.HOME || '', '.lark-cli', 'config.json'),
-    keychainID: `appsecret:${appId}`,
-  };
+export function initializeLarkCliForCommand(state) {
+  if (!state.directory || state.platform !== 'linux' || isLarkCliStateInitialized(state.directory)) return;
+  withLarkCliLock(state, lockFd => {
+    const credentials = readLarkCliCredentials({ envFile: path.join(state.root, '.env') });
+    initializeLarkCliState(state, credentials.appId, target => {
+      if (!credentials.appId || !credentials.appSecret) {
+        throw new Error('Feishu App ID and App Secret are required to initialize lark-cli.');
+      }
+      writeLarkCliCredentials(credentials, target, execFileSync, lockFd);
+    });
+  }, { timeoutMs: 0 });
 }
 
 function shellQuote(text) {
@@ -244,8 +249,11 @@ function shellQuote(text) {
 const STARTUP_TIMEOUT_MS = 30_000;
 
 /** Only initialize a missing profile in the current CLI home. Run outside the service event loop. */
-export function ensureLarkCliConfigured({ platform = process.platform, execFile = execFileSync, timeoutMs = STARTUP_TIMEOUT_MS } = {}) {
+export function ensureLarkCliConfigured({
+  platform = process.platform, execFile = execFileSync, timeoutMs = STARTUP_TIMEOUT_MS, state,
+} = {}) {
   if (platform !== 'linux') return 'skipped';
+  state ??= resolveLarkCliState({ platform });
 
   const deadline = performance.now() + timeoutMs;
   const remaining = () => Math.max(0, deadline - performance.now());
@@ -254,15 +262,34 @@ export function ensureLarkCliConfigured({ platform = process.platform, execFile 
     return 'warned';
   };
 
+  const runCliWithinDeadline = (file, args, options, lockFd) => {
+    const budgetMs = remaining();
+    if (budgetMs <= 0) throw new Error('startup deadline reached');
+    // The timeout process inherits the lock while it supervises the CLI group.
+    return execFile('/usr/bin/timeout', ['--signal=KILL', `${budgetMs / 1000}s`, file, ...args], {
+      ...options, stdio: ['pipe', 'ignore', 'ignore', lockFd],
+    });
+  };
+
   try {
-    const credentials = readLarkCliCredentials();
+    const credentials = readLarkCliCredentials({ envFile: path.join(state.root, '.env') });
     const { appId, appSecret, lang } = credentials;
     if (!appId || !appSecret) {
       console.warn(`${LOG_PREFIX} lark-cli startup setup skipped because app credentials are missing`);
       return 'skipped';
     }
 
-    const configPath = path.resolve(getLarkCliConfigPath());
+    if (state.directory) {
+      return withLarkCliLock(state, lockFd => {
+        const write = target => writeLarkCliCredentials(credentials, target, (file, args, options) => {
+          runCliWithinDeadline(file, args, options, lockFd);
+        });
+        if (initializeLarkCliState(state, appId, write) !== 'present') return 'filled';
+        return ensureProfile(state, appId, write, warn);
+      }, { timeoutMs: remaining() });
+    }
+
+    const configPath = path.resolve(state.configPath);
     const directory = path.dirname(configPath);
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const dirFd = fs.openSync(directory, 'r');
@@ -272,38 +299,35 @@ export function ensureLarkCliConfigured({ platform = process.platform, execFile 
         stdio: ['ignore', 'ignore', 'ignore', dirFd],
       });
       if (!remaining()) return warn('timed out waiting for the configuration lock');
-      const runCli = (file, args, options) => {
-        const budgetMs = remaining();
-        if (budgetMs <= 0) throw new Error('startup deadline reached');
-        // The timeout process inherits the lock while it supervises the CLI group.
-        return execFile('/usr/bin/timeout', ['--signal=KILL', `${budgetMs / 1000}s`, file, ...args], {
-          ...options, stdio: ['pipe', 'ignore', 'ignore', dirFd],
-        });
-      };
-
-      const config = readLarkCliConfig(configPath);
-      if (config.status === 'invalid') return warn(`existing configuration at ${configPath} is unreadable`);
-      const apps = config.data?.apps ?? [];
-      const app = apps.find(candidate => candidate && candidate.name === 'feishu');
-      if (app) {
-        if (app.appId === appId && larkCliSecretStorePresent(getLarkCliKeychainDir(), appId)) {
-          return 'present';
-        }
-        const expression = `import(${JSON.stringify(import.meta.url)}).then(m => m.syncCredentialsToLarkCli())`;
-        return warn(`the profile has a different app ID or missing keychain files. Run in the current environment: node -e ${shellQuote(expression)}`);
-      }
-      // The CLI keychain stores app secrets by app ID across profiles.
-      if (apps.some(candidate => candidate?.appId === appId)) {
-        return warn('another profile already uses this app ID');
-      }
-      syncCredentialsToLarkCli({ ...credentials, execFile: runCli });
-      return 'filled';
+      const write = target => writeLarkCliCredentials(credentials, target, (file, args, options) => {
+        runCliWithinDeadline(file, args, options, dirFd);
+      });
+      return ensureProfile(state, appId, write, warn);
     } finally {
       fs.closeSync(dirFd);
     }
   } catch (error) {
     // Child errors may include unsanitized CLI output.
     const timedOut = !remaining() || error?.signal === 'SIGKILL' || error?.status === 137;
-    return warn(timedOut ? 'configuration timed out' : 'configuration could not be initialized');
+    return warn(timedOut ? 'configuration timed out' : error.userMessage ?? 'configuration could not be initialized');
   }
+}
+
+function ensureProfile(state, appId, write, warn) {
+  const { configPath, keychainDir } = state;
+  const config = readLarkCliConfig(configPath);
+  if (config.status === 'invalid') return warn(`existing configuration at ${configPath} is unreadable`);
+  const apps = config.data?.apps ?? [];
+  const app = apps.find(candidate => candidate?.name === LARK_BRAND);
+  if (app) {
+    if (app.appId === appId && larkCliSecretStorePresent(keychainDir, appId)) return 'present';
+    const expression = `import(${JSON.stringify(import.meta.url)}).then(m => m.syncCredentialsToLarkCli())`;
+    return warn(`the profile has a different app ID or missing keychain files. Run in the current environment: node -e ${shellQuote(expression)}`);
+  }
+  // The CLI keychain stores app secrets by app ID across profiles.
+  if (apps.some(candidate => candidate?.appId === appId)) {
+    return warn('another profile already uses this app ID');
+  }
+  write(state);
+  return 'filled';
 }

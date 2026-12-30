@@ -22,7 +22,9 @@ function fixture(t) {
   const configDir = path.join(home, '.lark-cli');
   const keychainDir = path.join(home, '.local/share/lark-cli');
   const configFile = path.join(configDir, 'config.json');
-  const env = { HOME: home, ZYLOS_DIR: root, CONFIG_FILE: configFile, PATH: '/usr/bin:/bin' };
+  const env = { HOME: home, ZYLOS_DIR: root, CONFIG_FILE: configFile, PATH: path.join(root, 'bin') + ':/usr/bin:/bin' };
+  fs.mkdirSync(path.join(root, 'bin'));
+  fs.writeFileSync(path.join(root, 'bin', 'zylos'), '#!/bin/sh\nprintf "%s\\n" "Usage: zylos component access"\n', { mode: 0o700 });
   fs.mkdirSync(configDir, { recursive: true });
   fs.mkdirSync(keychainDir, { recursive: true });
   fs.mkdirSync(path.join(root, 'components', component), { recursive: true });

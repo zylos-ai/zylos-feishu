@@ -50,10 +50,10 @@ config:
 next-steps: "BEFORE starting the service: 1) Ask user which connection mode to use: 'websocket' (Feishu SDK long connection, simpler setup) or 'webhook' (HTTP webhook, requires public URL). Write choice to connection_mode in ~/zylos/components/feishu/config.json. 2) If WEBHOOK mode: a) verification_token is REQUIRED — ask user to get it from open.feishu.cn/app Event Subscriptions page, write to config.bot.verification_token. b) encrypt_key is optional — if user provides it, write to config.bot.encrypt_key. c) Read domain from ~/zylos/.zylos/config.json and tell user to set Request URL: https://{domain}/feishu/webhook in Event Subscriptions. 3) If WEBSOCKET mode: tell user to go to open.feishu.cn/app Event Subscriptions and select long connection (长连接) mode. No webhook URL or verification token needed. 4) Both modes: user must enable Bot capability and subscribe to im.message.receive_v1 event. 5) Start the service (pm2 restart zylos-feishu)."
 
 bin:
-  lark-cli: node_modules/@larksuite/cli/scripts/run.js
+  lark-cli: scripts/lark-cli.js
 
 sandbox:
-  persistent_home: true  # lark-cli keeps its user login in HOME
+  persistent_home: true
   env:
     - FEISHU_APP_ID
     - FEISHU_APP_SECRET
@@ -100,9 +100,9 @@ The component includes lark-cli with its capability modules. Use `lark-cli --pro
 
 A fresh sandbox install skips lark-cli credential sync until the owner approves the App ID and Secret in `sandbox.env`. After approval, the service and lifecycle hooks can read the projected values. A later upgrade or a credential sync rerun in the sandbox can use them.
 
-Sandbox hooks configure lark-cli in the component's sandbox HOME. Login state survives between sandbox runs only if that HOME is persistent. [Credential migration follow-up](https://github.com/zylos-ai/zylos-feishu/issues/63)
+Core with component exec stores Feishu's lark-cli configuration and Linux login state under the component's data directory. A normal uninstall retains this directory. Uninstall with `--purge` removes it. Older Core uses the original shared lark-cli directories. [Credential migration follow-up](https://github.com/zylos-ai/zylos-feishu/issues/63)
 
-After switching between Host and Sandbox, the service adds this component's lark-cli app profile at startup if it is missing. If lark-cli still reports that it is unconfigured, restart the service with `pm2 restart zylos-feishu`. Sign in again in the new mode with `lark-cli --profile feishu auth login` if you need user access there.
+On Linux, the service adds the Feishu app profile at startup if it is missing. On macOS, after upgrading to a Core version with component exec, rerun credential sync or reinstall the Feishu component to create the profile in the new directory. For a user login, run `lark-cli --profile feishu auth login` using the invocation for your Core version above.
 
 **Identity (`--as bot` vs `--as user`)**:
 

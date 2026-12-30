@@ -82,12 +82,17 @@ test('LarkCliAuthRequiredError formats unknown domain gracefully', () => {
 });
 
 test('buildAuthHint includes --profile feishu in the command', () => {
-  const msg = buildAuthHint('calendar');
+  const msg = buildAuthHint('calendar', { directory: null });
   assert.match(msg, /--profile feishu/);
   assert.match(msg, /auth login --domain calendar/);
 });
 
 test('buildAuthHint uses profile for any domain', () => {
-  const msg = buildAuthHint('wiki');
+  const msg = buildAuthHint('wiki', { directory: null });
   assert.match(msg, /lark-cli --profile feishu auth login --domain wiki/);
+});
+
+test('buildAuthHint selects the component exec entry for isolated state', () => {
+  assert.match(buildAuthHint('calendar', { directory: '/test/feishu/lark-cli' }),
+    /zylos component exec feishu -- lark-cli --profile feishu auth login --domain calendar/);
 });
