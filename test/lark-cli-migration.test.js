@@ -139,72 +139,74 @@ linuxTest('atomic migration copies only the Feishu profile and its exact keychai
   const options = { migrateUsers: true, notify: notice };
   const migrate = () => withLarkCliLock(f.state, () => initializeLarkCliState(f.state, appId, initialize, options));
   const originalConfig = fs.readFileSync(path.join(f.legacyConfig, 'config.json'));
-  assert.equal(migrate(), true);
-  assert.equal(migrate(), false);
+  assert.equal(migrate(), 'migrated');
   assert.deepEqual(readConfig(f.state), { currentApp: 'feishu', riskControl: false, apps: [profile] });
   assert.deepEqual(fs.readFileSync(path.join(f.legacyConfig, 'config.json')), originalConfig);
   assert.deepEqual(fs.readdirSync(f.state.keychainDir).sort(),
     [secret, userToken, appId + '_user-2.enc', 'master.key'].sort());
   assert.equal(fs.statSync(f.state.directory).mode & 0o777, 0o700);
   assert.equal(fs.statSync(path.join(f.state.keychainDir, userToken)).mode & 0o777, 0o600);
+  const updatedToken = Buffer.alloc(32, 3);
+  fs.writeFileSync(path.join(f.state.keychainDir, userToken), updatedToken);
+  assert.equal(migrate(), 'present');
+  assert.deepEqual(fs.readFileSync(path.join(f.state.keychainDir, userToken)), updatedToken);
   assert.equal(notices.length, 1);
   assert.match(notices[0], /migration.*complete/);
 });
 
-linuxTest('partial migration resumes without overwriting a newer login', t => {
+linuxTest('missing legacy login is skipped while the remaining user is migrated', t => {
   const f = fixture(t);
   f.seed();
-  const newest = Buffer.alloc(32, 3);
-  fakeInit(f.state, profile);
-  fs.writeFileSync(path.join(f.state.keychainDir, 'master.key'), Buffer.alloc(32, 1));
-  fs.writeFileSync(path.join(f.state.keychainDir, userToken), newest);
-  const token = path.join(f.legacyKeychain, appId + '_user-2.enc');
-  fs.truncateSync(token, 0);
-  const init = () => assert.fail('recovery rewrote the Feishu profile');
+  fs.unlinkSync(path.join(f.legacyKeychain, appId + '_user-2.enc'));
   const notices = [];
-  const migrate = () => withLarkCliLock(f.state, () => initializeLarkCliState(f.state, appId, init, {
-    migrateUsers: true, notify: (_state, message) => notices.push(message),
-  }));
-  assert.throws(migrate, /Missing lark-cli user credential/);
-  assert.equal(fs.existsSync(path.join(f.state.directory, '.initialized')), false);
-  assert.equal(notices.length, 0);
-  fs.writeFileSync(token, Buffer.alloc(32, 1));
-  assert.equal(migrate(), true);
-  assert.deepEqual(fs.readFileSync(path.join(f.state.keychainDir, userToken)), newest);
-  assert.deepEqual(fs.readFileSync(path.join(f.state.keychainDir, appId + '_user-2.enc')), Buffer.alloc(32, 1));
-  assert.equal(notices.length, 1);
-});
-
-linuxTest('different master keys preserve existing credentials and warn the owner', t => {
-  const f = fixture(t);
-  f.seed();
-  fakeInit(f.state, { ...profile, users: [profile.users[0]] });
-  const token = path.join(f.state.keychainDir, userToken);
-  fs.writeFileSync(token, Buffer.alloc(32, 2));
-  const notices = [];
-  const migrate = () => withLarkCliLock(f.state, () => initializeLarkCliState(f.state, appId,
-    () => assert.fail('existing target is complete'), {
-      migrateUsers: true, notify: (_state, message) => notices.push(message),
+  const result = withLarkCliLock(f.state, () => initializeLarkCliState(f.state, appId,
+    () => assert.fail('valid profile should migrate'), {
+      notify: (_state, message) => notices.push(message),
     }));
-  assert.equal(migrate(), true);
-  assert.equal(migrate(), false);
-  assert.deepEqual(fs.readFileSync(token), Buffer.alloc(32, 2));
-  assert.deepEqual(fs.readFileSync(path.join(f.state.keychainDir, 'master.key')), Buffer.alloc(32, 2));
+  assert.equal(result, 'migrated');
+  assert.deepEqual(readConfig(f.state).apps[0].users, [profile.users[0]]);
+  assert.deepEqual(fs.readFileSync(path.join(f.state.keychainDir, userToken)), Buffer.alloc(32, 1));
   assert.equal(fs.existsSync(path.join(f.state.keychainDir, appId + '_user-2.enc')), false);
+  assert.equal(fs.existsSync(path.join(f.state.directory, '.initialized')), true);
   assert.equal(notices.length, 1);
   assert.match(notices[0], /Sign in again/);
 });
 
-linuxTest('invalid source and interrupted fresh initialization leave no published tree', t => {
+linuxTest('unmarked target state is left for manual inspection', t => {
+  const f = fixture(t);
+  fakeInit(f.state);
+  const configBefore = fs.readFileSync(f.state.configPath);
+  assert.throws(() => withLarkCliLock(f.state, () => initializeLarkCliState(f.state, appId,
+    () => assert.fail('unmarked state must not be written'))), error => {
+    assert.ok(error.userMessage.includes(f.state.directory));
+    assert.match(error.userMessage, /manually/);
+    return true;
+  });
+  assert.deepEqual(fs.readFileSync(f.state.configPath), configBefore);
+  assert.equal(fs.existsSync(path.join(f.state.directory, '.initialized')), false);
+});
+
+linuxTest('symlinked legacy credential falls back to fresh app credentials', t => {
   const f = fixture(t);
   f.seed();
   const source = path.join(f.legacyKeychain, secret);
   fs.renameSync(source, source + '.backup');
   fs.symlinkSync(source + '.backup', source);
+  const notices = [];
+  const result = withLarkCliLock(f.state, () => initializeLarkCliState(f.state, appId, fakeInit, {
+    notify: (_state, message) => notices.push(message),
+  }));
+  assert.equal(result, 'initialized');
+  assert.deepEqual(readConfig(f.state).apps[0], { ...profile, users: [] });
+  assert.deepEqual(fs.readFileSync(path.join(f.state.keychainDir, secret)), Buffer.alloc(32, 2));
+  assert.equal(fs.existsSync(path.join(f.state.keychainDir, userToken)), false);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /Sign in again/);
+});
+
+linuxTest('interrupted fresh initialization leaves no published tree and can be retried', t => {
+  const f = fixture(t);
   const migrate = initialize => withLarkCliLock(f.state, () => initializeLarkCliState(f.state, appId, initialize));
-  assert.throws(() => migrate(() => assert.fail('invalid source used')), /regular lark-cli file/);
-  assert.equal(fs.existsSync(f.state.directory), false);
-  fs.unlinkSync(path.join(f.legacyConfig, 'config.json'));
   assert.throws(() => migrate(target => {
     fs.writeFileSync(target.configPath, '{}');
     throw new Error('fixture interruption');
@@ -213,7 +215,7 @@ linuxTest('invalid source and interrupted fresh initialization leave no publishe
   const abandoned = f.state.directory + '.tmp';
   fs.mkdirSync(abandoned);
   fs.writeFileSync(path.join(abandoned, 'incomplete'), '');
-  assert.equal(migrate(fakeInit), true);
+  assert.equal(migrate(fakeInit), 'initialized');
   assert.equal(fs.existsSync(abandoned), false);
 });
 

@@ -189,7 +189,7 @@ export function syncCredentialsToLarkCli(opts = {}) {
   if (state.directory && state.platform === 'linux') {
     withLarkCliLock(state, lockFd => {
       const writeLocked = target => writeLarkCliCredentials(credentials, target, execFile, lockFd);
-      if (!initializeLarkCliState(state, appId, writeLocked)) writeLocked(state);
+      if (initializeLarkCliState(state, appId, writeLocked) !== 'initialized') writeLocked(state);
     });
   } else {
     writeLarkCliCredentials(credentials, state, execFile);
@@ -284,7 +284,7 @@ export function ensureLarkCliConfigured({
         const write = target => writeLarkCliCredentials(credentials, target, (file, args, options) => {
           runCliWithinDeadline(file, args, options, lockFd);
         });
-        if (initializeLarkCliState(state, appId, write)) return 'filled';
+        if (initializeLarkCliState(state, appId, write) !== 'present') return 'filled';
         return ensureProfile(state, appId, write, warn);
       }, { timeoutMs: remaining() });
     }
@@ -309,7 +309,7 @@ export function ensureLarkCliConfigured({
   } catch (error) {
     // Child errors may include unsanitized CLI output.
     const timedOut = !remaining() || error?.signal === 'SIGKILL' || error?.status === 137;
-    return warn(timedOut ? 'configuration timed out' : 'configuration could not be initialized');
+    return warn(timedOut ? 'configuration timed out' : error.userMessage ?? 'configuration could not be initialized');
   }
 }
 

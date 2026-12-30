@@ -111,7 +111,7 @@ function validCiphertext(data) {
   return data && data.length >= 28; // 12-byte IV and 16-byte authentication tag.
 }
 
-function prepareMigration(state, appId, targetApp, targetKey, { migrateUsers }) {
+function prepareMigration(state, appId, { migrateUsers }) {
   const source = legacyConfigPath(state.sourceEnv);
   const config = source && readConfig(source);
   const app = config?.apps.find(candidate => candidate?.name === PROFILE_NAME && candidate.appId === appId);
@@ -127,31 +127,27 @@ function prepareMigration(state, appId, targetApp, targetKey, { migrateUsers }) 
   if (!key || key.length !== 32 || !validCiphertext(ciphertext)) {
     return { reauthorize: Boolean(app.users?.length) };
   }
-  if (targetKey && !key.equals(targetKey)) return { reauthorize: true };
 
   const files = new Map([['master.key', key], [secret, ciphertext]]);
   const users = [];
-  const targetUsers = new Set(userFiles(targetApp ?? {}));
-  if (migrateUsers || targetApp) {
+  if (migrateUsers) {
     const filenames = userFiles(app);
     for (const [index, filename] of filenames.entries()) {
-      if (targetApp && !targetUsers.has(filename)) continue;
-      if (targetApp && readFile(path.join(state.keychainDir, filename))) continue;
       const token = readFile(path.join(fromKeychain, filename));
-      if (!validCiphertext(token)) throw new Error('Missing lark-cli user credential in legacy state');
+      if (!validCiphertext(token)) continue;
       files.set(filename, token);
       users.push(app.users[index]);
     }
   }
   return {
     files,
-    config: targetApp ? undefined : {
+    config: {
       strictMode: config.strictMode,
       riskControl: config.riskControl,
       currentApp: PROFILE_NAME,
       apps: [{ ...app, users }],
     },
-    reauthorize: !targetApp && users.length !== (app.users?.length ?? 0),
+    reauthorize: users.length !== (app.users?.length ?? 0),
   };
 }
 
@@ -195,37 +191,24 @@ function stageState(state, directory) {
   };
 }
 
-function checkTargetDirectories(state) {
-  if (!assertDirectory(state.directory)) return false;
-  assertDirectory(path.dirname(state.configPath));
-  if (assertDirectory(path.dirname(state.keychainDir))) assertDirectory(state.keychainDir);
-  return true;
-}
-
-// Must run under the stable lock. A new tree is published with a single rename.
-// When recovering an existing tree, the marker is the publication point and
-// is written only once all data is present. Existing files are never replaced.
+// Must run under the stable lock. The staging tree and marker publish together.
 export function initializeLarkCliState(state, appId, initialize, {
   migrateUsers = true, notify = noticeOwner,
 } = {}) {
-  const exists = checkTargetDirectories(state);
-  if (isLarkCliStateInitialized(state.directory)) return false;
-  if (fs.lstatSync(path.join(state.directory, INITIALIZED_MARKER), { throwIfNoEntry: false })) {
-    throw new Error('Invalid lark-cli initialization marker');
+  if (isLarkCliStateInitialized(state.directory)) return 'present';
+  if (fs.lstatSync(state.directory, { throwIfNoEntry: false })) {
+    const message = `Feishu lark-cli state at ${state.directory} has no valid initialization marker. Inspect and resolve the existing state manually before retrying.`;
+    throw Object.assign(new Error(message), { userMessage: message });
   }
   if (!appId) throw new Error('Feishu App ID is required to initialize lark-cli.');
 
-  const config = readConfig(state.configPath);
-  const app = config?.apps.find(candidate => candidate?.name === PROFILE_NAME);
-  if (config && app?.appId !== appId) throw new Error('Unexpected Feishu lark-cli target profile');
-  const targetKey = readFile(path.join(state.keychainDir, 'master.key'));
-  if (targetKey && targetKey.length !== 32) throw new Error('Invalid target lark-cli master key');
-  if (!targetKey && assertDirectory(state.keychainDir)
-      && fs.readdirSync(state.keychainDir).some(filename => filename.endsWith('.enc'))) {
-    throw new Error('Target lark-cli credentials have no master key');
+  let migrated;
+  try {
+    migrated = prepareMigration(state, appId, { migrateUsers });
+  } catch {
+    // Unsafe or unreadable legacy state must not prevent fresh initialization.
+    migrated = { reauthorize: true };
   }
-  const migrated = prepareMigration(state, appId, app, targetKey, { migrateUsers });
-  if (app && targetKey && migrated.reauthorize) validateTarget(state, appId);
 
   // A prior process may have died before its finally block ran.
   const stagingDirectory = state.directory + '.tmp';
@@ -236,43 +219,23 @@ export function initializeLarkCliState(state, appId, initialize, {
     fs.mkdirSync(path.dirname(stage.configPath), { mode: 0o700 });
     fs.mkdirSync(path.dirname(stage.keychainDir), { mode: 0o700 });
     fs.mkdirSync(stage.keychainDir, { mode: 0o700 });
-    if (migrated.config) writeFile(stage.configPath, JSON.stringify(migrated.config, null, 2) + '\n');
-    if (migrated.files) {
+    if (migrated.config) {
+      writeFile(stage.configPath, JSON.stringify(migrated.config, null, 2) + '\n');
       for (const [filename, data] of migrated.files) writeFile(path.join(stage.keychainDir, filename), data);
-    } else if (!exists) {
+    } else {
       initialize(stage);
     }
-
-    if (exists) {
-      fs.mkdirSync(path.dirname(state.configPath), { recursive: true, mode: 0o700 });
-      fs.mkdirSync(state.keychainDir, { recursive: true, mode: 0o700 });
-      if (migrated.files) {
-        for (const filename of migrated.files.keys()) {
-          const target = path.join(state.keychainDir, filename);
-          if (!readFile(target)) fs.linkSync(path.join(stage.keychainDir, filename), target);
-        }
-      }
-      if (migrated.config) {
-        fs.linkSync(stage.configPath, state.configPath);
-      } else if (!app || !validCiphertext(readFile(path.join(state.keychainDir, secretFilename(appId))))) {
-        initialize(state);
-      }
-      validateTarget(state, appId);
-      writeFile(path.join(stage.directory, INITIALIZED_MARKER), '1\n');
-      fs.renameSync(path.join(stage.directory, INITIALIZED_MARKER), path.join(state.directory, INITIALIZED_MARKER));
-    } else {
-      validateTarget(stage, appId);
-      writeFile(path.join(stage.directory, INITIALIZED_MARKER), '1\n');
-      fs.renameSync(stage.directory, state.directory);
-    }
+    validateTarget(stage, appId);
+    writeFile(path.join(stage.directory, INITIALIZED_MARKER), '1\n');
+    fs.renameSync(stage.directory, state.directory);
   } finally {
     fs.rmSync(stage.directory, { recursive: true, force: true });
   }
 
   if (migrated.reauthorize) {
     notify(state, 'Feishu lark-cli now uses the Feishu component directory. Sign in again to restore any user access that could not be migrated.');
-  } else if (migrated.files) {
+  } else if (migrated.config) {
     notify(state, 'Feishu lark-cli migration to the Feishu component directory is complete.');
   }
-  return true;
+  return migrated.config ? 'migrated' : 'initialized';
 }

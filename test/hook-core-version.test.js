@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-function runHook(t, hook, command, { credentials = false, cliExit = 0, lang, sandbox = false, isolated = false } = {}) {
-  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-hook-version-'));
+function runHook(t, hook, command, { credentials = false, cliExit = 0, lang, sandbox = false, isolated = false, legacyLogin = false } = {}) {
+  const fixture = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'feishu-hook-version-'));
   t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
   const bin = path.join(fixture, 'bin');
   const home = path.join(fixture, 'home');
@@ -17,6 +17,19 @@ function runHook(t, hook, command, { credentials = false, cliExit = 0, lang, san
   fs.mkdirSync(bin);
   fs.mkdirSync(home);
   fs.mkdirSync(zylos);
+  const profile = {
+    name: 'feishu', appId: 'fixture-app', appSecret: { source: 'keychain', id: 'appsecret:fixture-app' },
+    users: legacyLogin ? [{ userOpenId: 'legacy-user' }] : [],
+  };
+  if (legacyLogin) {
+    fs.mkdirSync(path.join(home, '.lark-cli'));
+    fs.writeFileSync(path.join(home, '.lark-cli/config.json'), JSON.stringify({ apps: [profile] }));
+    const store = path.join(home, '.local/share/lark-cli');
+    fs.mkdirSync(store, { recursive: true });
+    fs.writeFileSync(path.join(store, 'master.key'), Buffer.alloc(32));
+    fs.writeFileSync(path.join(store, 'appsecret_fixture-app.enc'), Buffer.alloc(28, 1));
+    fs.writeFileSync(path.join(store, 'fixture-app_legacy-user.enc'), Buffer.alloc(28, 2));
+  }
   if (command !== undefined) {
     fs.writeFileSync(path.join(bin, 'zylos'), '#!/bin/sh\n' + command + '\n', { mode: 0o700 });
   }
@@ -57,10 +70,17 @@ function runHook(t, hook, command, { credentials = false, cliExit = 0, lang, san
         assert.equal(data, path.join(path.dirname(config), 'data'));
         mkdirSync(config, { recursive: true });
         mkdirSync(path.join(data, 'lark-cli'), { recursive: true });
-        writeFileSync(path.join(config, 'config.json'), JSON.stringify({ apps: [{
-          name: 'feishu', appId: 'fixture-app', appSecret: { source: 'keychain', id: 'appsecret:fixture-app' }, users: [],
-        }] }));
-        writeFileSync(path.join(data, 'lark-cli/master.key'), Buffer.alloc(32));
+        const file = path.join(config, 'config.json');
+        const app = ${JSON.stringify(profile)};
+        if (${legacyLogin}) {
+          assert.equal(config, path.join(componentData, 'lark-cli/config'));
+          const previous = JSON.parse(readFileSync(file, 'utf8'));
+          assert.deepEqual(previous.apps[0].users, app.users);
+          app.users = previous.apps[0].users;
+        } else {
+          writeFileSync(path.join(data, 'lark-cli/master.key'), Buffer.alloc(32));
+        }
+        writeFileSync(file, JSON.stringify({ apps: [{ ...app, lang: ${JSON.stringify(lang ?? 'zh')} }] }));
         writeFileSync(path.join(data, 'lark-cli/appsecret_fixture-app.enc'), Buffer.alloc(28));
       } else {
         assert.equal(config, undefined);
@@ -96,7 +116,15 @@ function runHook(t, hook, command, { credentials = false, cliExit = 0, lang, san
     timeout: 5000,
   });
   if (credentials && result.status === 0) {
-    assert.equal(fs.existsSync(path.join(zylos, 'components/feishu/lark-cli/.initialized')), isolated);
+    const cliState = path.join(zylos, 'components/feishu/lark-cli');
+    assert.equal(fs.existsSync(path.join(cliState, '.initialized')), isolated);
+    if (legacyLogin) {
+      const config = JSON.parse(fs.readFileSync(path.join(cliState, 'config/config.json'), 'utf8'));
+      assert.deepEqual(config.apps[0].users, profile.users);
+      assert.equal(config.apps[0].lang, lang);
+      assert.deepEqual(fs.readFileSync(path.join(cliState, 'data/lark-cli/fixture-app_legacy-user.enc')), Buffer.alloc(28, 2));
+      assert.deepEqual(fs.readFileSync(path.join(cliState, 'data/lark-cli/appsecret_fixture-app.enc')), Buffer.alloc(28));
+    }
   }
   return result;
 }
@@ -163,3 +191,12 @@ for (const hook of ['post-install.js', 'post-upgrade.js']) {
     assert.match(result.stdout, /credential fixture verified/);
   });
 }
+
+test('post-upgrade syncs current credentials after migrating an existing login', {
+  skip: process.platform !== 'linux',
+}, t => {
+  const command = 'if [ "$1" = "--version" ]; then echo 1.4.0-beta.1; else echo "Usage: zylos component exec <name> -- <command>"; fi';
+  const result = runHook(t, 'post-upgrade.js', command, { credentials: true, isolated: true, legacyLogin: true, lang: 'en' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /credential fixture verified/);
+});
