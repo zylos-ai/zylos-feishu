@@ -34,8 +34,8 @@ export function resolveLarkCliState({
 } = {}) {
   const root = path.resolve(env.ZYLOS_DIR || path.join(env.HOME || os.homedir(), 'zylos'));
   const componentDirectory = path.join(root, 'components', PROFILE_NAME, 'lark-cli');
-  let isolated = wrapper;
-  if (!wrapper) {
+  let isolated = wrapper && isLarkCliStateInitialized(componentDirectory);
+  if (!isolated) {
     const result = spawn('zylos', ['component', '--help'], {
       env, encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -47,7 +47,7 @@ export function resolveLarkCliState({
     } else {
       isolated = isLarkCliStateInitialized(componentDirectory);
       if (!isolated) {
-        console.warn('[zylos-feishu] Could not check Core component exec support. Using the shared lark-cli directory while the lark-cli wrapper uses the component directory.');
+        console.warn('[zylos-feishu] Could not check Core component exec support. Using the shared lark-cli directory.');
       }
     }
   }

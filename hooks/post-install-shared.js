@@ -230,7 +230,7 @@ function writeLarkCliCredentials({ appId, appSecret, lang }, state, execFile, lo
 }
 
 export function initializeLarkCliForCommand(state) {
-  if (state.platform !== 'linux' || isLarkCliStateInitialized(state.directory)) return;
+  if (!state.directory || state.platform !== 'linux' || isLarkCliStateInitialized(state.directory)) return;
   withLarkCliLock(state, lockFd => {
     const credentials = readLarkCliCredentials({ envFile: path.join(state.root, '.env') });
     initializeLarkCliState(state, credentials.appId, target => {

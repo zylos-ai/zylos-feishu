@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ensureLarkCliConfigured, syncCredentialsToLarkCli } from '../hooks/post-install-shared.js';
+import { ensureLarkCliConfigured, initializeLarkCliForCommand, syncCredentialsToLarkCli } from '../hooks/post-install-shared.js';
 import { initializeLarkCliState, withLarkCliLock } from '../src/lib/lark-cli-migration.js';
 import { resolveLarkCliState } from '../src/lib/lark-cli-state.js';
 
@@ -68,7 +68,7 @@ function readConfig(state) {
   return JSON.parse(fs.readFileSync(state.configPath, 'utf8'));
 }
 
-test('Core help, missing zylos, wrapper and macOS select the intended CLI paths', t => {
+test('Core help, missing zylos and macOS select the intended CLI paths', t => {
   const f = fixture(t);
   assert.equal(f.resolve(oldHelp).directory, null);
   assert.equal(f.resolve(oldHelp).env.OPENCLAW_HOME, '/fixture');
@@ -80,8 +80,6 @@ test('Core help, missing zylos, wrapper and macOS select the intended CLI paths'
   for (const name of ['OPENCLAW_HOME', 'HERMES_UNUSED', 'LARK_CHANNEL']) {
     assert.equal(Object.hasOwn(f.state.env, name), false);
   }
-  const wrapper = f.resolve(oldHelp, { wrapper: true, spawn: () => assert.fail('wrapper probed Core') });
-  assert.equal(wrapper.directory, f.state.directory);
   const mac = f.resolve(betaHelp, { platform: 'darwin' });
   assert.equal(mac.configPath, f.state.configPath);
   assert.equal(mac.env.LARKSUITE_CLI_DATA_DIR, undefined);
@@ -95,7 +93,7 @@ test('failed Core probe uses the shared path until the component is initialized'
   const timeout = { status: null, error: { code: 'ETIMEDOUT' } };
   for (const probe of [badProbe, timeout]) {
     assert.equal(f.resolve(probe).directory, null);
-    assert.match(warnings.mock.calls.at(-1).arguments[0], /shared lark-cli directory while the lark-cli wrapper uses the component directory/);
+    assert.match(warnings.mock.calls.at(-1).arguments[0], /Using the shared lark-cli directory\.$/);
   }
   assert.equal(fs.existsSync(f.state.directory), false);
   fs.mkdirSync(f.state.directory, { recursive: true });
@@ -103,6 +101,28 @@ test('failed Core probe uses the shared path until the component is initialized'
   for (const probe of [badProbe, timeout]) assert.equal(f.resolve(probe).directory, f.state.directory);
   assert.equal(warnings.mock.callCount(), 2);
   assert.equal(f.resolve(oldHelp).directory, null);
+});
+
+test('wrapper uses initialized component state without probing Core', t => {
+  const f = fixture(t);
+  fs.mkdirSync(f.state.directory, { recursive: true });
+  fs.writeFileSync(path.join(f.state.directory, '.initialized'), '1\n');
+  const state = f.resolve(oldHelp, {
+    wrapper: true,
+    spawn: () => assert.fail('Initialized wrapper must skip the Core probe'),
+  });
+  assert.equal(state.directory, f.state.directory);
+});
+
+linuxTest('wrapper on older Core uses the shared environment without initializing component state', t => {
+  const f = fixture(t);
+  const state = f.resolve(oldHelp, { wrapper: true });
+
+  assert.equal(state.directory, null);
+  assert.deepEqual(state.env, f.env);
+  assert.doesNotThrow(() => initializeLarkCliForCommand(state));
+  assert.equal(fs.existsSync(f.state.directory), false);
+  assert.equal(fs.existsSync(path.join(path.dirname(f.state.directory), 'lark-cli.lock')), false);
 });
 
 linuxTest('startup and hook both use the resolved paths and environment', t => {
@@ -251,7 +271,7 @@ linuxTest('declared wrapper fails immediately when the initialization lock is he
   const f = fixture(t);
   const wrapper = fileURLToPath(new URL('../scripts/lark-cli.js', import.meta.url));
   const run = () => spawnSync(process.execPath, [wrapper, '--profile', 'feishu', 'auth', 'status'], {
-    env: f.env, encoding: 'utf8', timeout: 2000,
+    env: { ...f.env, PATH: f.root }, encoding: 'utf8', timeout: 2000,
   });
   const result = withLarkCliLock(f.state, run);
   assert.ifError(result.error);
@@ -284,7 +304,7 @@ linuxTest('declared CLI entry runs with the initialized component environment', 
     .match(/^  lark-cli: (\S+)$/m);
   assert.ok(declaration);
   const result = spawnSync(process.execPath, [path.join(component, declaration[1]), '--profile', 'feishu', 'auth', 'status'], {
-    env: f.env, encoding: 'utf8', timeout: 3000,
+    env: { ...f.env, PATH: f.root }, encoding: 'utf8', timeout: 3000,
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
