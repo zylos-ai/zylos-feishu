@@ -172,6 +172,34 @@ linuxTest('missing legacy login is skipped while the remaining user is migrated'
   assert.match(notices[0], /Sign in again/);
 });
 
+linuxTest('legacy login migrates through a symlinked parent directory', t => {
+  const f = fixture(t);
+  f.seed();
+  const parent = path.dirname(path.dirname(f.legacyKeychain));
+  const linkedParent = path.join(parent, 'linked-home');
+  const actualParent = path.join(parent, 'actual-home');
+  fs.mkdirSync(actualParent);
+  fs.renameSync(path.dirname(f.legacyKeychain), path.join(actualParent, 'legacy-data'));
+  fs.symlinkSync(actualParent, linkedParent, 'dir');
+  f.env.LARKSUITE_CLI_DATA_DIR = path.join(linkedParent, 'legacy-data');
+  const state = f.resolve();
+
+  const result = withLarkCliLock(state, () => initializeLarkCliState(state, appId,
+    () => assert.fail('valid profile should migrate'), { notify: () => {} }));
+  assert.equal(result, 'migrated');
+  assert.deepEqual(readConfig(state).apps[0].users, profile.users);
+  assert.deepEqual(fs.readFileSync(path.join(state.keychainDir, userToken)), Buffer.alloc(32, 1));
+});
+
+linuxTest('initialization does not publish staged state without an App Secret', t => {
+  const f = fixture(t);
+  assert.throws(() => withLarkCliLock(f.state, () => initializeLarkCliState(f.state, appId, target => {
+    fakeInit(target);
+    fs.unlinkSync(path.join(target.keychainDir, secret));
+  })), /App Secret are incomplete/);
+  assert.equal(fs.existsSync(f.state.directory), false);
+});
+
 linuxTest('unmarked target state is left for manual inspection', t => {
   const f = fixture(t);
   fakeInit(f.state);

@@ -74,17 +74,9 @@ function sourceWorkspace(env) {
   return '';
 }
 
-function assertSourceDirectory(directory) {
-  if (!assertDirectory(directory)) return false;
-  if (fs.realpathSync(directory) !== path.resolve(directory)) {
-    throw new Error('Legacy lark-cli directory must not traverse a symbolic link');
-  }
-  return true;
-}
-
 function legacyConfigPath(env) {
   const base = path.dirname(getLarkCliConfigPath(env));
-  if (!assertSourceDirectory(base)) return null;
+  if (!assertDirectory(base)) return null;
   const workspace = sourceWorkspace(env);
   if (workspace && !assertDirectory(path.join(base, workspace))) return null;
   return path.join(base, workspace, 'config.json');
@@ -120,7 +112,7 @@ function prepareMigration(state, appId, { migrateUsers }) {
     return { reauthorize: Boolean(app.users?.length) };
   }
   const fromKeychain = getLarkCliKeychainDir(state.sourceEnv, state.platform);
-  if (!assertSourceDirectory(fromKeychain)) return { reauthorize: Boolean(app.users?.length) };
+  if (!assertDirectory(fromKeychain)) return { reauthorize: Boolean(app.users?.length) };
   const key = readFile(path.join(fromKeychain, 'master.key'));
   const secret = secretFilename(appId);
   const ciphertext = readFile(path.join(fromKeychain, secret));

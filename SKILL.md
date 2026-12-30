@@ -102,7 +102,7 @@ A fresh sandbox install skips lark-cli credential sync until the owner approves 
 
 Core with component exec stores Feishu's lark-cli configuration and Linux login state under the component's data directory. A normal uninstall retains this directory. Uninstall with `--purge` removes it. Older Core uses the original shared lark-cli directories. [Credential migration follow-up](https://github.com/zylos-ai/zylos-feishu/issues/63)
 
-The service adds this component's app profile at startup if it is missing. For a user login, run `lark-cli --profile feishu auth login` using the invocation for your Core version above.
+On Linux, the service adds the Feishu app profile at startup if it is missing. On macOS, after upgrading to a Core version with component exec, rerun credential sync or reinstall the Feishu component to create the profile in the new directory. For a user login, run `lark-cli --profile feishu auth login` using the invocation for your Core version above.
 
 **Identity (`--as bot` vs `--as user`)**:
 
