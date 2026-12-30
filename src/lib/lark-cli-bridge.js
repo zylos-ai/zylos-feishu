@@ -3,7 +3,7 @@
 import { sendToUser } from './message.js';
 import { getConfig } from './config.js';
 
-const PROFILE_NAME = 'feishu';
+import { PROFILE_NAME, resolveLarkCliState } from './lark-cli-state.js';
 
 /**
  * Thrown when `lark-cli` returns an error that indicates the current
@@ -57,8 +57,9 @@ export function parseLarkCliError(text) {
  * Build the owner-facing auth hint message with `--profile feishu`.
  * Exported for testing.
  */
-export function buildAuthHint(domain) {
-  const cmd = `lark-cli --profile ${PROFILE_NAME} auth login --domain ${domain}`;
+export function buildAuthHint(domain, state = resolveLarkCliState()) {
+  const prefix = state.directory ? `zylos component exec ${PROFILE_NAME} -- ` : '';
+  const cmd = `${prefix}lark-cli --profile ${PROFILE_NAME} auth login --domain ${domain}`;
   return (
     `lark-cli 需要你的用户级登录(domain: ${domain})。\n` +
     `请在终端执行:\n\n` +
